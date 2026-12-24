@@ -3667,12 +3667,11 @@ class TestKeywordSearchOnPostgres:
     ) -> Document:
         from app.models.document import DocumentChunk
 
-        document = _stored_document(
+        stored = _stored_document(
             pg_session, identity, storage, filename="handbook.txt",
             content=build_txt(text_),
         )
-        document = pg_session.get(Document, document.id)
-        assert document is not None
+        document = require(pg_session.get(Document, stored.id))
         document.status = DocumentStatus.READY
         pg_session.add(
             DocumentChunk(
