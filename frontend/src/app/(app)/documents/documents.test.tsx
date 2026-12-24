@@ -187,6 +187,41 @@ it("shows an error state whose retry refetches the list", async () => {
   expect(calls).toBeGreaterThanOrEqual(2);
 });
 
+it("filters the list by name and by status", async () => {
+  signIn("viewer");
+  mockFetchByUrl(() =>
+    jsonResponse({
+      body: {
+        items: [
+          makeDoc({ id: "a", filename: "lease.pdf", status: "ready" }),
+          makeDoc({ id: "b", filename: "handbook.md", status: "failed", error: "Bad file" }),
+        ],
+      },
+    }),
+  );
+
+  renderPage();
+  await screen.findByRole("table", { name: "Documents" });
+  const user = userEvent.setup();
+
+  await user.type(screen.getByLabelText("Search documents by name"), "lease");
+  let table = screen.getByRole("table", { name: "Documents" });
+  expect(within(table).getByText("lease.pdf")).toBeInTheDocument();
+  expect(within(table).queryByText("handbook.md")).toBeNull();
+  expect(screen.getByText("1 of 2 documents")).toBeInTheDocument();
+
+  await user.clear(screen.getByLabelText("Search documents by name"));
+  await user.selectOptions(screen.getByLabelText("Filter by status"), "failed");
+  table = screen.getByRole("table", { name: "Documents" });
+  expect(within(table).getByText("handbook.md")).toBeInTheDocument();
+  expect(within(table).getByText("Bad file")).toBeInTheDocument();
+
+  await user.type(screen.getByLabelText("Search documents by name"), "nothing-matches");
+  expect(screen.getByText("No documents match")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(within(screen.getByRole("table", { name: "Documents" })).getByText("lease.pdf")).toBeInTheDocument();
+});
+
 // ---------------------------------------------------------------------------
 // Role gating (mirrors the backend's rules; backend stays authoritative)
 // ---------------------------------------------------------------------------

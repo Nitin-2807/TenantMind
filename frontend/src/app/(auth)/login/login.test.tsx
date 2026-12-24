@@ -140,3 +140,17 @@ it("redirects an already signed-in user to the dashboard", () => {
 
   expect(replace).toHaveBeenCalledWith("/dashboard");
 });
+
+it("lets people reveal the password they typed", async () => {
+  const user = userEvent.setup();
+  mockFetchByUrl(() => jsonResponse({ status: 500 }));
+  renderLogin();
+
+  const password = screen.getByLabelText("Password");
+  await user.type(password, "correct-horse");
+  expect(password).toHaveAttribute("type", "password");
+
+  await user.click(screen.getByRole("button", { name: "Show password" }));
+  expect(password).toHaveAttribute("type", "text");
+  expect(screen.getByRole("button", { name: "Hide password" })).toHaveAttribute("aria-pressed", "true");
+});

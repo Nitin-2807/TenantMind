@@ -8,7 +8,10 @@
 
 import { useEffect } from "react";
 
+import Link from "next/link";
+
 import { Button } from "@/components/ui/button";
+import { buttonClassName } from "@/components/ui/button-styles";
 
 export default function GlobalError({
   error,
@@ -33,9 +36,12 @@ export default function GlobalError({
           An unexpected error occurred while loading this page. Please try again — if the
           problem persists, contact your organization&apos;s administrator.
         </p>
-        <Button className="mt-5" onClick={retry}>
-          Try again
-        </Button>
+        <div className="mt-5 flex flex-wrap justify-center gap-2">
+          <Button onClick={retry}>Try again</Button>
+          <Link href="/dashboard" className={buttonClassName({ variant: "outline" })}>
+            Go to dashboard
+          </Link>
+        </div>
       </div>
     </div>
   );

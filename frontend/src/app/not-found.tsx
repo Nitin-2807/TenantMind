@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import { Button } from "@/components/ui/button";
+import { buttonClassName } from "@/components/ui/button-styles";
 
 export default function NotFound() {
   return (
@@ -12,8 +12,8 @@ export default function NotFound() {
           The page you&apos;re looking for doesn&apos;t exist or may have moved.
         </p>
         <div className="mt-5 flex justify-center gap-2">
-          <Link href="/dashboard">
-            <Button variant="outline">Go to dashboard</Button>
+          <Link href="/dashboard" className={buttonClassName({ variant: "outline" })}>
+            Go to dashboard
           </Link>
         </div>
       </div>

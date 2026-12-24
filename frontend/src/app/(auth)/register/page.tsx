@@ -9,7 +9,7 @@ import { AuthNotice } from "@/components/auth/auth-notice";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, PasswordInput } from "@/components/ui/input";
 import { useAuth } from "@/lib/auth/auth-provider";
 import {
   VALIDATION,
@@ -160,10 +160,9 @@ export default function RegisterPage() {
             hint={`At least ${VALIDATION.newPasswordMin} characters.`}
             error={errors.password}
           >
-            <Input
+            <PasswordInput
               id="register-password"
               name="admin_password"
-              type="password"
               value={password}
               onChange={(event) => updatePassword(event.target.value)}
               autoComplete="new-password"
