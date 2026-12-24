@@ -231,6 +231,8 @@ cd TenantMind
 # 2. Backend virtualenv + dependencies
 python3.12 -m venv .venv
 ./.venv/bin/pip install -r backend/requirements.txt
+# Optional: cross-encoder reranking (CPU-only PyTorch, a few hundred MB)
+# ./.venv/bin/pip install -r backend/requirements-rerank.txt
 
 # 3. Frontend dependencies
 cd frontend && npm install && cd ..
@@ -341,7 +343,7 @@ An evaluation package exists at `backend/evaluation/` with:
 
 ## Known Limitations
 
-- **Reranker optional** — requires `sentence-transformers` + `torch` (CUDA wheel, not in default deps)
+- **Reranker optional** — install `backend/requirements-rerank.txt` (CPU-only PyTorch + sentence-transformers); without it reranking is skipped with one log line. The model downloads from Hugging Face on first use
 - **PostgreSQL-specific BM25** — relies on `tsvector`/`GIN`, not portable to other SQL databases
 - **Gemini API dependency** — generation requires external API key, subject to Google rate limits/quota
 - **Rate limiting is fail-open** — if Redis is down, question and sign-in limits are not applied (Argon2 still makes each password guess slow)

@@ -1,0 +1,24 @@
+# ------------------------------------------------------------
+# Optional: cross-encoder reranking
+# ------------------------------------------------------------
+# Installs the libraries app/rag/rerank.py needs. Without them the app still
+# works and logs once that reranking is off (results keep their fused order).
+#
+#     pip install -r requirements.txt -r requirements-rerank.txt
+#
+# Why a separate file: sentence-transformers needs PyTorch, and plain
+# `pip install torch` on Linux resolves to the CUDA build (about 2.5 GB with
+# its NVIDIA packages). The extra index below serves the CPU-only build
+# (a few hundred MB), which is enough for the small default model
+# (cross-encoder/ms-marco-MiniLM-L-6-v2). Pip prefers the `+cpu` wheel from
+# that index for the pinned version. For a GPU machine, drop the index line.
+#
+# The model itself (about 90 MB) is downloaded from Hugging Face the first
+# time a question is reranked and cached in ~/.cache/huggingface. A server
+# without access to huggingface.co needs that cache copied in, or
+# HF_HOME pointed at a pre-downloaded copy.
+#
+# Restart the API after installing: the reranker is loaded once per process.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.16.0
+sentence-transformers==6.3.0
