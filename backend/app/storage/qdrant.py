@@ -276,8 +276,9 @@ class QdrantVectorStore:
         if info.vector_size is not None and info.vector_size != self._dimension:
             raise VectorDimensionMismatch(
                 f"the existing vector collection holds {info.vector_size}-dimensional "
-                f"vectors, but EMBEDDING_DIMENSION is {self._dimension}; revert the "
-                "setting, or delete the collection and re-ingest this tenant's documents"
+                f"vectors, but EMBEDDING_DIMENSION is {self._dimension}. A collection "
+                "cannot be resized: revert the setting, or delete the collection and "
+                "re-ingest this tenant's documents"
             )
 
     # -------------------------------------------------------------- creating
