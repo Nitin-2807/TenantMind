@@ -3656,3 +3656,68 @@ def test_session_factory_is_built_for_the_pg_engine(pg_dsn: str) -> None:
             session.close()
     finally:
         engine.dispose()
+
+
+@requires_pg
+class TestKeywordSearchOnPostgres:
+    """BM25 runs real ``to_tsvector``/``to_tsquery`` only here; SQLite returns []."""
+
+    def _ready_chunk(
+        self, pg_session: Session, identity: Any, storage: LocalFileStore, text_: str
+    ) -> Document:
+        from app.models.document import DocumentChunk
+
+        document = _stored_document(
+            pg_session, identity, storage, filename="handbook.txt",
+            content=build_txt(text_),
+        )
+        document = pg_session.get(Document, document.id)
+        assert document is not None
+        document.status = DocumentStatus.READY
+        pg_session.add(
+            DocumentChunk(
+                document_id=document.id, tenant_id=document.tenant_id, chunk_index=0,
+                page=None, text=text_, search_vector=text_,
+            )
+        )
+        pg_session.commit()
+        return document
+
+    def test_a_natural_question_matches_without_every_word(
+        self, pg_session: Session, pg_settings: Settings, pg_storage: LocalFileStore
+    ) -> None:
+        """Filler words ("how", "many", "get") must not veto a match."""
+        from app.rag.bm25 import bm25_search_ids
+
+        identity = _registered_identity(pg_session, pg_settings)
+        document = self._ready_chunk(
+            pg_session, identity, pg_storage,
+            "Staff accrue twenty-two days of annual leave per year.",
+        )
+
+        hits = bm25_search_ids(
+            pg_session, identity, "How many days of annual leave do staff get?"
+        )
+
+        assert [(doc_id, index) for doc_id, index, _ in hits] == [(document.id, 0)]
+
+    @pytest.mark.parametrize(
+        "question",
+        ["what does :limit mean", "it's 'quoted' -- ; drop table users", "a | b & !c"],
+    )
+    def test_hostile_or_awkward_questions_are_just_words(
+        self,
+        pg_session: Session,
+        pg_settings: Settings,
+        pg_storage: LocalFileStore,
+        question: str,
+    ) -> None:
+        from app.rag.bm25 import bm25_search
+
+        identity = _registered_identity(pg_session, pg_settings)
+        self._ready_chunk(pg_session, identity, pg_storage, "The limit is quoted in users.")
+
+        hits = bm25_search(pg_session, identity, question)
+
+        assert isinstance(hits, list)
+        assert pg_session.scalar(text("SELECT count(*) FROM users")) == 1

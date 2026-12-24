@@ -78,6 +78,7 @@ diagnosis, obtained without the disclosure.
 from __future__ import annotations
 
 import html.parser
+import posixpath
 import re
 import zipfile
 from abc import ABC, abstractmethod
@@ -120,12 +121,21 @@ PRESENTATION_NS: Final[str] = (
 #: ``xlsx``/``pptx`` do not is visible in one place.
 DOCX_BODY_MEMBER: Final[str] = "word/document.xml"
 
+#: WordprocessingML element tags for a body paragraph and a body table.
+WORDPROCESSING_NS: Final[str] = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+DOCX_PARAGRAPH_TAG: Final[str] = f"{WORDPROCESSING_NS}p"
+DOCX_TABLE_TAG: Final[str] = f"{WORDPROCESSING_NS}tbl"
+
 #: The member a SpreadsheetML workbook keeps its string table in. Optional: a
 #: workbook written with every cell inlined has none.
 XLSX_SHARED_STRINGS_MEMBER: Final[str] = "xl/sharedStrings.xml"
 
 #: Prefix of the SpreadsheetML members holding worksheets.
 XLSX_WORKSHEET_PREFIX: Final[str] = "xl/worksheets/"
+
+#: The workbook part (sheet names and tab order) and its relationships.
+XLSX_WORKBOOK_MEMBER: Final[str] = "xl/workbook.xml"
+XLSX_WORKBOOK_RELS: Final[str] = "xl/_rels/workbook.xml.rels"
 
 #: Prefix and suffix of the DrawingML members holding slides.
 PPTX_SLIDE_PREFIX: Final[str] = "ppt/slides/slide"
@@ -394,16 +404,44 @@ class DocxParser(DocumentParser):
                 f"the .docx archive could not be opened ({type(exc).__name__})"
             ) from exc
 
-        parts = [paragraph.text for paragraph in document.paragraphs]
-        for table in document.tables:
-            for row in table.rows:
-                cells = [cell.text.strip() for cell in row.cells]
-                # A row whose cells are all empty carries no content, and emitting it
-                # would only give the chunker a run of separators to skip.
-                if any(cells):
-                    parts.append("\t".join(cells))
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+
+        # Walk the body in document order. Reading every paragraph first and every
+        # table afterwards moved each table away from the heading that introduces
+        # it ("Parking fees" ended up a page away from the fees), so the chunk
+        # holding the table no longer said what the table was about.
+        parts: list[str] = []
+        for child in document.element.body.iterchildren():
+            if child.tag == DOCX_PARAGRAPH_TAG:
+                parts.append(Paragraph(child, document).text)
+            elif child.tag == DOCX_TABLE_TAG:
+                parts.extend(_docx_table_rows(Table(child, document)))
 
         return ParsedDocument(pages=(Page(text="\n\n".join(parts), number=None),))
+
+
+def _docx_table_rows(table: object) -> list[str]:
+    """One tab-separated line per non-empty row of a python-docx table.
+
+    A horizontally merged cell is returned by python-docx once per grid column it
+    spans, which repeated its text ("Free for staff\tFree for staff"); consecutive
+    references to the same underlying cell are collapsed to one.
+    """
+    rows: list[str] = []
+    for row in table.rows:  # type: ignore[attr-defined]
+        cells: list[str] = []
+        previous = None
+        for cell in row.cells:
+            if cell._tc is previous:
+                continue
+            previous = cell._tc
+            cells.append(cell.text.strip())
+        # A row whose cells are all empty carries no content, and emitting it
+        # would only give the chunker a run of separators to skip.
+        if any(cells):
+            rows.append("\t".join(cells))
+    return rows
 
 
 class OoxmlTextParser(DocumentParser):
@@ -517,21 +555,75 @@ class XlsxParser(OoxmlTextParser):
         self, archive: zipfile.ZipFile, names: list[str]
     ) -> tuple[Page, ...]:
         shared = self._shared_strings(archive, names)
-        lines: list[str] = []
-        # Sorted, not ZIP order: a spreadsheet's worksheets are unordered in the
-        # archive, and sorting is the only deterministic choice available. The
-        # authoritative order is the workbook's, which would need `workbook.xml`'s
-        # sheet list — recorded here as a known approximation rather than silently
-        # presented as the authored order.
-        for name in sorted(n for n in names if n.startswith(XLSX_WORKSHEET_PREFIX)):
-            root = self._parse_member(archive, name)
+        blocks: list[str] = []
+        for sheet_name, member in self._sheet_order(archive, names):
+            root = self._parse_member(archive, member)
             if root is None:
                 continue
-            lines.extend(
-                self._cell_text(cell, shared)
-                for cell in root.iter(f"{SPREADSHEET_NS}c")
-            )
-        return (Page(text="\n".join(line for line in lines if line), number=None),)
+            # One line per row, cells joined with " | ". Emitting every cell on its
+            # own line (as before) separated a value from the row it belongs to, so
+            # "Net 45" no longer sat next to "Contoso Cleaning" in any chunk and a
+            # question about Contoso's terms had nothing to match.
+            rows: list[str] = []
+            for row in root.iter(f"{SPREADSHEET_NS}row"):
+                cells = [
+                    text
+                    for cell in row.iter(f"{SPREADSHEET_NS}c")
+                    if (text := self._cell_text(cell, shared))
+                ]
+                if cells:
+                    rows.append(" | ".join(cells))
+            if not rows:
+                continue
+            # The sheet name is often the only label a table has ("Budget 2026").
+            header = [f"Sheet: {sheet_name}"] if sheet_name else []
+            blocks.append("\n".join([*header, *rows]))
+        return (Page(text="\n\n".join(blocks), number=None),)
+
+    @classmethod
+    def _sheet_order(
+        cls, archive: zipfile.ZipFile, names: list[str]
+    ) -> list[tuple[str | None, str]]:
+        """``(sheet name, member)`` in the workbook's tab order.
+
+        ``xl/workbook.xml`` lists the sheets in order with a relationship id each,
+        resolved to a member through ``xl/_rels/workbook.xml.rels``. Without the
+        workbook part the fallback is a *natural* sort of the worksheet members, so
+        ``sheet10.xml`` comes after ``sheet2.xml`` rather than before it.
+        """
+        worksheets = [n for n in names if n.startswith(XLSX_WORKSHEET_PREFIX)
+                      and n.endswith(".xml") and "/_rels/" not in n]
+        fallback: list[tuple[str | None, str]] = [
+            (None, name) for name in sorted(worksheets, key=_natural_key)
+        ]
+        workbook = (
+            cls._parse_member(archive, XLSX_WORKBOOK_MEMBER)
+            if XLSX_WORKBOOK_MEMBER in names
+            else None
+        )
+        rels = (
+            cls._parse_member(archive, XLSX_WORKBOOK_RELS)
+            if XLSX_WORKBOOK_RELS in names
+            else None
+        )
+        if workbook is None or rels is None:
+            return fallback
+        targets: dict[str, str] = {}
+        for relationship in rels:
+            identifier = relationship.get("Id")
+            target = relationship.get("Target", "")
+            if identifier is None:
+                continue
+            normalised = target.lstrip("/")
+            if not normalised.startswith("xl/"):
+                normalised = f"xl/{normalised}"
+            targets[identifier] = normalised
+        ordered: list[tuple[str | None, str]] = []
+        for sheet in workbook.iter(f"{SPREADSHEET_NS}sheet"):
+            member = targets.get(sheet.get(PRESENTATION_NS) or "")
+            if member is not None and member in worksheets:
+                ordered.append((sheet.get("name"), member))
+        return ordered or fallback
 
     @classmethod
     def _shared_strings(
@@ -603,8 +695,52 @@ class PptxParser(OoxmlTextParser):
             # internal order. Newline-joined, so two runs on one shape stay on one
             # line and two shapes do not merge into one sentence.
             runs = [node.text or "" for node in root.iter(f"{DRAWING_NS}t")]
+            # Speaker notes often carry the substance a terse slide leaves out, so
+            # they are indexed with the slide they belong to.
+            notes = self._notes_text(archive, names, name)
+            if notes:
+                runs.append(f"Notes: {notes}")
             pages.append(Page(text="\n".join(runs), number=position))
         return tuple(pages)
+
+    @classmethod
+    def _notes_text(cls, archive: zipfile.ZipFile, names: list[str], slide: str) -> str:
+        """The speaker notes of one slide, or ``""``.
+
+        The slide's own relationships part names its notes slide. Text inside
+        ``a:fld`` is skipped: that is the slide-number field PowerPoint puts on
+        every notes page, not something the author wrote.
+        """
+        folder, _, filename = slide.rpartition("/")
+        rels_member = f"{folder}/_rels/{filename}.rels"
+        if rels_member not in names:
+            return ""
+        rels = cls._parse_member(archive, rels_member)
+        if rels is None:
+            return ""
+        for relationship in rels:
+            if not relationship.get("Type", "").endswith("/notesSlide"):
+                continue
+            target = relationship.get("Target", "")
+            member = posixpath.normpath(
+                target.lstrip("/") if target.startswith("/") else f"{folder}/{target}"
+            )
+            if member not in names:
+                return ""
+            root = cls._parse_member(archive, member)
+            if root is None:
+                return ""
+            field_text = {
+                id(node) for field in root.iter(f"{DRAWING_NS}fld")
+                for node in field.iter(f"{DRAWING_NS}t")
+            }
+            runs = [
+                (node.text or "").strip()
+                for node in root.iter(f"{DRAWING_NS}t")
+                if id(node) not in field_text
+            ]
+            return " ".join(run for run in runs if run)
+        return ""
 
     @classmethod
     def _slide_order(
@@ -735,6 +871,11 @@ class _HtmlTextExtractor(html.parser.HTMLParser):
     def text(self) -> str:
         """The extracted text, with runs of blank lines collapsed."""
         return _THREE_OR_MORE_NEWLINES.sub("\n\n", "".join(self._pieces))
+
+
+def _natural_key(name: str) -> list[object]:
+    """Sort key that orders ``sheet2.xml`` before ``sheet10.xml``."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
 
 
 def extract_html_text(source: str) -> str:

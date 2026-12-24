@@ -12,6 +12,7 @@ needs a database session.
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Final
@@ -54,20 +55,46 @@ class BM25Candidate:
     score: float
 
 
-def _tsquery_for_question(question: str) -> str:
-    """Convert a user question to a PostgreSQL tsquery string.
+#: Words longer than this are dropped from the query: no real term is this long,
+#: and an unbounded token is a cheap way to make ``to_tsquery`` do needless work.
+MAX_QUERY_TERM_LENGTH: Final[int] = 64
 
-    Uses websearch_tsquery syntax which supports:
-    - phrase search with quotes: "exact phrase"
-    - negation: -term
-    - OR: term1 | term2
-    - prefix matching: term:*
+#: At most this many distinct terms reach the database.
+MAX_QUERY_TERMS: Final[int] = 32
 
-    This is more forgiving than plainto_tsquery for user questions.
+_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+
+#: The tsquery expression. The question travels as a bound parameter, never as
+#: SQL text: interpolating it (even with quotes escaped) let a ``:name`` inside a
+#: question be read as a SQLAlchemy bind parameter, and is one escaping rule away
+#: from injection.
+_TSQUERY_SQL: Final[str] = f"to_tsquery('{FTS_CONFIG}', :tsquery_terms)"
+
+
+def _tsquery_terms(question: str) -> str:
+    """Turn a question into an OR-of-words tsquery string, or ``""`` if none.
+
+    ``websearch_to_tsquery`` (used before) ANDs every word, so a natural question
+    only matched chunks containing *all* of its words, filler included:
+    "How many days of annual leave do staff get?" missed "Staff accrue twenty-two
+    days of annual leave" because of "many" and "get". OR-ing the words and
+    letting ``ts_rank_cd`` rank chunks by how many terms they share is what keyword
+    retrieval needs here. Stop words are dropped by ``to_tsquery`` itself.
+
+    Only runs of word characters are kept, so the string can contain no tsquery
+    operator a user could inject.
     """
-    # Escape single quotes for SQL string literal
-    escaped = question.replace("'", "''")
-    return f"websearch_to_tsquery('{FTS_CONFIG}', '{escaped}')"
+    terms: list[str] = []
+    seen: set[str] = set()
+    for match in _WORD.finditer(question.lower()):
+        word = match.group(0)
+        if not word or len(word) > MAX_QUERY_TERM_LENGTH or word in seen:
+            continue
+        seen.add(word)
+        terms.append(word)
+        if len(terms) == MAX_QUERY_TERMS:
+            break
+    return " | ".join(terms)
 
 
 def bm25_search(
@@ -91,10 +118,10 @@ def bm25_search(
         Only chunks from documents with status=READY are searched.
         Role filtering is applied via the document's allowed_roles column.
     """
-    if not question.strip():
+    terms = _tsquery_terms(question)
+    if not terms:
         return []
-
-    tsquery = _tsquery_for_question(question)
+    tsquery = _TSQUERY_SQL
 
     # Query: join document_chunks with documents to get filename and apply
     # tenant/role/document status filters.
@@ -120,7 +147,7 @@ def bm25_search(
 
     rows = session.execute(
         query,
-        {"tenant_id": str(identity.tenant_id), "limit": limit},
+        {"tenant_id": str(identity.tenant_id), "limit": limit, "tsquery_terms": terms},
     ).fetchall()
 
     candidates: list[BM25Candidate] = []
@@ -163,10 +190,10 @@ def bm25_search_ids(
     Returns empty list if the database doesn't support full-text search
     (e.g., SQLite in tests) or if any error occurs.
     """
-    if not question.strip():
+    terms = _tsquery_terms(question)
+    if not terms:
         return []
-
-    tsquery = _tsquery_for_question(question)
+    tsquery = _TSQUERY_SQL
 
     query = text(
         f"""
@@ -187,7 +214,7 @@ def bm25_search_ids(
     try:
         rows = session.execute(
             query,
-            {"tenant_id": str(identity.tenant_id), "limit": limit},
+            {"tenant_id": str(identity.tenant_id), "limit": limit, "tsquery_terms": terms},
         ).fetchall()
     except SQLAlchemyError:
         # Database doesn't support the required functions (e.g., SQLite)
