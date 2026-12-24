@@ -583,12 +583,14 @@ class TestTheRequestContract:
 class TestTheResponseContract:
     """The shape, asserted against the served document rather than one response."""
 
-    def test_the_response_carries_exactly_five_fields(
+    def test_the_response_carries_exactly_six_fields(
         self, openapi: dict[str, Any]
     ) -> None:
+        """The five answer fields plus ``id``, the history row feedback is sent to."""
         properties = openapi["components"]["schemas"]["QueryResponse"]["properties"]
 
         assert set(properties) == {
+            "id",
             "question",
             "answer",
             "citations",
@@ -1153,6 +1155,7 @@ class TestInjectionOverHttp:
 
         assert body["answer"] == "A grounded answer."
         assert set(body) == {
+            "id",
             "question",
             "answer",
             "citations",
