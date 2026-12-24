@@ -249,6 +249,8 @@ class TestLifecycleEvents:
             "answer": "The streamed answer.",
             "grounded": True,
             "context_truncated": False,
+            # No verifier is configured in tests (no Gemini key), so not checked.
+            "verification": "not_checked",
         }
 
         (citation,) = data["citations"]["citations"]

@@ -74,10 +74,12 @@ from app.rag.embeddings import (
     build_embedding_provider,
 )
 from app.rag.generation import (
+    GeminiGenerationProvider,
     GenerationProvider,
     GenerationProviderUnavailable,
     build_generation_provider,
 )
+from app.rag.verification import AnswerVerifier
 from app.storage.local import LocalFileStore
 from app.storage.qdrant import QdrantVectorStore
 from app.storage.qdrant import get_vector_store as build_cached_vector_store
@@ -373,4 +375,32 @@ def get_vector_store(app_settings: AppSettings) -> QdrantVectorStore:
 #: ``dependency_overrides``.
 EmbeddingProviderDep = Annotated[EmbeddingProvider, Depends(get_embedding_provider)]
 GenerationProviderDep = Annotated[GenerationProvider, Depends(get_generation_provider)]
+
+
+def get_answer_verifier(app_settings: AppSettings) -> AnswerVerifier | None:
+    """The second model that checks answers, or ``None`` when verification is off.
+
+    Off when ``answer_verification_enabled`` is false or no Gemini key is set (the
+    main model would fail too, with its own ``503``). One attempt, no fallback: a
+    checker that cannot answer quickly returns ``not_checked`` and the answer is
+    kept, so verification can never turn an answer into an error.
+    """
+    key = app_settings.gemini_api_key
+    if (
+        not app_settings.answer_verification_enabled
+        or key is None
+        or not key.get_secret_value().strip()
+    ):
+        return None
+    return AnswerVerifier(
+        GeminiGenerationProvider(
+            app_settings.model_copy(
+                update={"llm_model": app_settings.answer_verification_model}
+            )
+        )
+    )
+
+
+#: The annotated form for a route that verifies answers.
+AnswerVerifierDep = Annotated[AnswerVerifier | None, Depends(get_answer_verifier)]
 VectorStore = Annotated[QdrantVectorStore, Depends(get_vector_store)]

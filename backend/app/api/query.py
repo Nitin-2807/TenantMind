@@ -58,6 +58,7 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
+    AnswerVerifierDep,
     AppSettings,
     EmbeddingProviderDep,
     GenerationProviderDep,
@@ -145,6 +146,7 @@ def ask_question(
     store: VectorStore,
     embedding_provider: EmbeddingProviderDep,
     generation_provider: GenerationProviderDep,
+    verifier: AnswerVerifierDep,
     app_settings: AppSettings,
     redis_client: RedisClient,
     session: Session = DbSession,
@@ -261,6 +263,7 @@ def ask_question(
             generation_provider=generation_provider,
             settings=app_settings,
             question=request.question,
+            verifier=verifier,
         )
     except QueryRejectedError as exc:
         # The only failure here that is the caller's own doing, so it is the only one
@@ -346,6 +349,7 @@ def ask_question(
         citations=citations_of(answer.citations),
         grounded=answer.grounded,
         context_truncated=answer.context_truncated,
+        verification=answer.verification,
     )
 
     cache.set(

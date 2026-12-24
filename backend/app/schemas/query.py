@@ -35,6 +35,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.rag.retrieval import Citation
+from app.rag.verification import Verdict
 
 #: A question that is present, not blank, and not absurdly long.
 #:
@@ -128,6 +129,9 @@ class QueryResponse(BaseModel):
     citations: list[CitationResponse]
     grounded: bool
     context_truncated: bool
+    #: ``supported`` / ``unsupported`` / ``not_checked``: what a second, smaller
+    #: model said when it checked the answer against the cited excerpts.
+    verification: Verdict = Verdict.NOT_CHECKED
 
 
 def citations_of(answer_citations: tuple[Citation, ...]) -> list[CitationResponse]:

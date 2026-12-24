@@ -50,6 +50,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
+    AnswerVerifierDep,
     AppSettings,
     EmbeddingProviderDep,
     GenerationProviderDep,
@@ -144,6 +145,7 @@ def stream_query(
     store: VectorStore,
     embedding_provider: EmbeddingProviderDep,
     generation_provider: GenerationProviderDep,
+    verifier: AnswerVerifierDep,
     app_settings: AppSettings,
     redis_client: RedisClient,
     session: Session = DbSession,
@@ -234,6 +236,7 @@ def stream_query(
                     "answer": cached.answer,
                     "grounded": cached.grounded,
                     "context_truncated": cached.context_truncated,
+                    "verification": cached.verification,
                 },
             )
             yield _sse_event(
@@ -256,6 +259,7 @@ def stream_query(
                 generation_provider=generation_provider,
                 settings=app_settings,
                 question=request.question,
+                verifier=verifier,
             )
         except QueryRejectedError:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
@@ -335,6 +339,7 @@ def stream_query(
             citations=citations_of(answer.citations),
             grounded=answer.grounded,
             context_truncated=answer.context_truncated,
+            verification=answer.verification,
         )
 
         # Cache the response (best-effort, fail-open).
@@ -363,6 +368,7 @@ def stream_query(
                 "answer": answer.answer,
                 "grounded": answer.grounded,
                 "context_truncated": answer.context_truncated,
+                "verification": answer.verification,
             },
         )
         yield _sse_event(

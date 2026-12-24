@@ -1,6 +1,6 @@
 "use client";
 
-import type { Citation, FeedbackValue } from "@/lib/types";
+import type { AnswerVerification, Citation, FeedbackValue } from "@/lib/types";
 import { CitationsPanel } from "./citations-panel";
 import { FeedbackControls } from "./feedback-controls";
 import { Spinner } from "@/components/ui/spinner";
@@ -10,6 +10,7 @@ interface MessageBubbleProps {
   content: string;
   grounded?: boolean | null;
   contextTruncated?: boolean | null;
+  verification?: AnswerVerification | null;
   citations?: Citation[];
   queryId?: string | null;
   completed?: boolean;
@@ -25,6 +26,7 @@ export function MessageBubble({
   content,
   grounded,
   contextTruncated,
+  verification = null,
   citations = [],
   queryId,
   completed = false,
@@ -71,7 +73,19 @@ export function MessageBubble({
                 Context was truncated — the answer may be incomplete.
               </div>
             )}
+            {verification === "unsupported" && (
+              <div
+                role="note"
+                className="mb-2 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning"
+              >
+                A second check couldn&apos;t confirm this answer from the cited sources.
+                Please check them before relying on it.
+              </div>
+            )}
             <p className="whitespace-pre-wrap text-sm text-foreground">{content}</p>
+            {verification === "supported" && (
+              <p className="mt-1 text-xs text-muted">Checked against the cited sources.</p>
+            )}
             <CitationsPanel citations={citations} />
             {completed && queryId && (
               <FeedbackControls

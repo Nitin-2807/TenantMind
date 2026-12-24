@@ -82,6 +82,7 @@ from app.rag.generation import GenerationError, GenerationProvider
 from app.rag.hybrid import hybrid_retrieve, load_candidate_chunks
 from app.rag.rerank import get_reranker, rerank_chunks
 from app.rag.retrieval import Citation, RagContext, RetrievedChunk, build_context
+from app.rag.verification import UNVERIFIED_ANSWER, AnswerVerifier, Verdict
 from app.storage.qdrant import QdrantVectorStore, VectorStoreError
 
 logger = logging.getLogger(__name__)
@@ -188,6 +189,10 @@ class QueryAnswer:
     citations: tuple[Citation, ...]
     grounded: bool
     context_truncated: bool
+    #: The second model's verdict on ``answer`` (see :mod:`app.rag.verification`).
+    #: ``not_checked`` when verification is off, failed, or there was nothing to
+    #: check (an ungrounded answer).
+    verification: Verdict = Verdict.NOT_CHECKED
 
 
 def answer_query(
@@ -199,6 +204,7 @@ def answer_query(
     generation_provider: GenerationProvider,
     settings: Settings,
     question: str,
+    verifier: AnswerVerifier | None = None,
 ) -> QueryAnswer:
     """Answer ``question`` from this tenant's indexed documents.
 
@@ -282,6 +288,19 @@ def answer_query(
         question=asked,
         identity=identity,
     )
+    verdict = Verdict.NOT_CHECKED
+    if verifier is not None:
+        verdict = verifier.verify(
+            question=asked, answer=answer, evidence=context.evidence
+        ).verdict
+        logger.info(
+            "answer verification: tenant=%s model=%s verdict=%s",
+            identity.tenant_id,
+            verifier.model_name,
+            verdict.value,
+        )
+        if verdict is Verdict.UNSUPPORTED and settings.answer_verification_mode == "block":
+            answer = UNVERIFIED_ANSWER
 
     logger.info(
         "query answered: user=%s tenant=%s citations=%d truncated=%s model=%s",
@@ -296,6 +315,7 @@ def answer_query(
         answer=answer,
         citations=context.citations,
         grounded=True,
+        verification=verdict,
         context_truncated=context.truncated,
     )
 
@@ -404,7 +424,7 @@ def _retrieve_dense(
 ) -> _Retrieval:
     """Fallback dense-only retrieval (original Phase 4 behavior)."""
     try:
-        vectors = embedding_provider.embed_texts([question])
+        vectors = [embedding_provider.embed_query(question)]
     except EmbeddingError as exc:
         logger.warning("query embedding failed: %s", type(exc).__name__)
         raise RetrievalFailedError(
@@ -512,11 +532,23 @@ def _generate(
     except GenerationError as exc:
         # The provider's message can quote the prompt, and the prompt contains retrieved
         # tenant content, so the exception type is logged and the provider's own text is
-        # not.
-        logger.warning("query generation failed: %s", type(exc).__name__)
+        # not. Model names and HTTP statuses are safe and say why every model failed.
+        logger.warning(
+            "query generation failed: %s attempts=%s",
+            type(exc).__name__,
+            getattr(generation_provider, "attempts", None),
+        )
         raise GenerationFailedError(
             "an answer could not be generated for this question"
         ) from exc
+
+    attempts = getattr(generation_provider, "attempts", None)
+    if attempts:
+        logger.warning(
+            "query answered by %s after failed attempts %s",
+            getattr(generation_provider, "last_model", None),
+            attempts,
+        )
 
     if not answer.strip():
         # A provider that returns whitespace has answered nothing. Treating it as an

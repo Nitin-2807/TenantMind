@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useQueryStream } from "@/hooks/use-query-stream";
 import { Composer } from "./composer";
 import { MessageBubble } from "./message-bubble";
-import type { Citation, FeedbackValue } from "@/lib/types";
+import type { AnswerVerification, Citation, FeedbackValue } from "@/lib/types";
 
 interface Message {
   id: string;
@@ -16,6 +16,7 @@ interface Message {
   queryId?: string | null;
   grounded?: boolean | null;
   contextTruncated?: boolean | null;
+  verification?: AnswerVerification | null;
   citations?: Citation[];
   completed?: boolean;
   inFlight?: boolean;
@@ -101,6 +102,7 @@ export function Chat() {
           content: outcome.answer,
           grounded: outcome.grounded,
           contextTruncated: outcome.contextTruncated,
+          verification: outcome.verification,
           citations: outcome.citations,
           isError: !!outcome.error,
           errorMessage: outcome.error,
@@ -188,6 +190,7 @@ export function Chat() {
                       content: state.answer,
                       grounded: state.grounded,
                       contextTruncated: state.contextTruncated,
+                      verification: state.verification,
                       citations: state.citations,
                       isError: !!state.error,
                       errorMessage: state.error,
@@ -200,6 +203,7 @@ export function Chat() {
                   content={message.content}
                   grounded={message.grounded}
                   contextTruncated={message.contextTruncated}
+                  verification={message.verification}
                   citations={message.citations}
                   queryId={message.queryId}
                   completed={message.completed}

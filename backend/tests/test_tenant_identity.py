@@ -1136,6 +1136,10 @@ def test_the_dep_module_defines_only_the_identity_dependency() -> None:
     no longer exists, is deactivated, or holds a different role than the token says.
     It is reached only through :func:`app.api.rbac.require_role`, so authorization
     still lives in exactly one module.
+
+    :func:`app.api.deps.get_answer_verifier` is a build dependency like the providers
+    above: it constructs the optional second model that checks answers, decides
+    nothing about the caller, and can be replaced through ``dependency_overrides``.
     """
     from app.api import deps
 
@@ -1147,6 +1151,7 @@ def test_the_dep_module_defines_only_the_identity_dependency() -> None:
     assert defined == {
         "get_current_identity",
         "get_live_identity",
+        "get_answer_verifier",
         "get_file_store",
         "get_embedding_provider",
         "get_generation_provider",

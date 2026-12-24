@@ -109,7 +109,12 @@ export type QueryAnswer = {
   citations: Citation[];
   grounded: boolean;
   context_truncated: boolean;
+  /** What a second, smaller model said when it checked the answer. */
+  verification?: AnswerVerification;
 };
+
+/** A second model's check of an answer against the excerpts it cites. */
+export type AnswerVerification = "supported" | "unsupported" | "not_checked";
 
 export type HistoryItem = {
   id: string;
@@ -147,6 +152,7 @@ export type SSEAnswerEvent = {
   answer: string;
   grounded: boolean;
   context_truncated: boolean;
+  verification?: AnswerVerification;
 };
 export type SSECitationsEvent = { type: "citations"; query_id: string; citations: Citation[] };
 export type SSEDoneEvent = { type: "done"; query_id: string; cache_hit: boolean };

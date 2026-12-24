@@ -22,7 +22,7 @@ It is not a document chatbot. It is a production-oriented backend exercise in se
 - **Async pipeline** — upload → Celery queue → parse → chunk → embed → Qdrant + PostgreSQL BM25
 - **Supported formats** — PDF, DOCX, XLSX, PPTX, TXT, Markdown, HTML
 - **Chunking** — 1200 chars with 200 char overlap, page-aware
-- **Embeddings** — Google `text-embedding-004` (768 dim) or static test provider
+- **Embeddings** — Google `gemini-embedding-001` (768 dim via `outputDimensionality`) or static test provider
 - **Idempotent retries** — transient failures re-queued with exponential backoff
 - **Stale reconciliation** — documents stuck in `processing` re-queued after 5 min
 
@@ -62,7 +62,7 @@ Backend (FastAPI, Python 3.12)
                 ├── Parse (PDF/DOCX/XLSX/PPTX/TXT/MD/HTML)
                 ├── Clean (normalize, dedupe)
                 ├── Chunk (1200 chars, 200 overlap)
-                ├── Embed (Google text-embedding-004, 768d)
+                ├── Embed (Google gemini-embedding-001, 768d)
                 ├── Index (Qdrant collection + PostgreSQL BM25)
                 ├── Retrieve (hybrid dense + BM25, RRF, optional rerank)
                 ├── Authorize (re-verify RBAC per chunk)
@@ -87,7 +87,7 @@ Frontend
 1. **Parse** — extract text from PDF/DOCX/XLSX/PPTX/TXT/MD/HTML via `pypdf`, `python-docx`, `openpyxl`, `markdown-it-py`
 2. **Clean** — normalize whitespace, remove control chars, dedupe consecutive lines
 3. **Chunk** — 1200 chars, 200 overlap, page-aware (one page ≤ 1200 chars → one chunk)
-4. **Embed** — Google `text-embedding-004` (768-dim), batch size 100; fallback static provider for dev
+4. **Embed** — Google `gemini-embedding-001` (768-dim), batch size 100; fallback static provider for dev
 5. **Index** — upsert to Qdrant (`tenant_<uuid>` collection, cosine), upsert to PostgreSQL `document_chunks` with `tsvector`
 6. **Retrieve** —
    - Dense: Qdrant top-k=5 cosine
@@ -132,7 +132,7 @@ Frontend
 ### RAG / ML
 - Qdrant 1.19 (vector store)
 - PostgreSQL 16 (BM25 via `tsvector` + GIN)
-- Google Generative Language API (`text-embedding-004`, `gemini-3.5-flash`)
+- Google Generative Language API (`gemini-embedding-001`, `gemini-3.5-flash`)
 - sentence-transformers (optional, cross-encoder reranker)
 
 ### Infrastructure

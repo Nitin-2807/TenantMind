@@ -197,7 +197,7 @@ def _retrieve_dense(
     limit: int,
 ) -> tuple[list[RetrievedChunk], int]:
     """Dense-only retrieval through the store's tenant-scoped search."""
-    vectors = embeddings.embed_texts([question])
+    vectors = [embeddings.embed_query(question)]
     points = store.search_points(
         identity.tenant_id,
         vector=vectors[0],

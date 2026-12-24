@@ -112,7 +112,7 @@ def hybrid_retrieve(
 
     # --- Dense retrieval ---
     dense_candidates: list[tuple[uuid.UUID, int, float]] = []
-    vectors = embedding_provider.embed_texts([question])
+    vectors = [embedding_provider.embed_query(question)]
     dense_points = store.search_points(
         identity.tenant_id,
         vector=vectors[0],

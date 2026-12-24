@@ -87,6 +87,10 @@ MAX_BATCH_SIZE: Final[int] = 100
 #: configuration change.
 GEMINI_EMBED_PATH: Final[str] = "/models/{model}:batchEmbedContents"
 
+#: ``taskType`` values for document chunks and for search questions.
+DOCUMENT_TASK_TYPE: Final[str] = "RETRIEVAL_DOCUMENT"
+QUERY_TASK_TYPE: Final[str] = "RETRIEVAL_QUERY"
+
 #: The header Gemini authenticates with.
 #:
 #: Named rather than inlined at the call site so a test can assert the header is
@@ -265,6 +269,16 @@ class EmbeddingProvider(ABC):
             EmbeddingDimensionMismatch: a vector came back at the wrong width.
         """
 
+    def embed_query(self, text: str) -> list[float]:
+        """Embed one search question.
+
+        The default is the same embedding as a document. Providers whose models
+        are trained with separate query and document modes override it; the
+        retrieval path always calls this rather than :meth:`embed_texts`, so they
+        can.
+        """
+        return self.embed_texts([text])[0]
+
 
 def _validate_vectors(
     vectors: list[list[float]], *, expected_count: int, expected_width: int
@@ -301,6 +315,7 @@ def _validate_vectors(
         if not all(isfinite(number) for number in vector):
             raise ValueError(f"vector {position} holds a non-finite component")
     return vectors
+
 
 
 class GeminiEmbeddingProvider(EmbeddingProvider):
@@ -356,7 +371,14 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                 f"texts, received {len(texts)}"
             )
 
-        status, body = self._request(self._payload(texts))
+        return self._embed(texts, task_type=DOCUMENT_TASK_TYPE)
+
+    def embed_query(self, text: str) -> list[float]:
+        """Embed a question with ``RETRIEVAL_QUERY``, the mode trained for queries."""
+        return self._embed([text], task_type=QUERY_TASK_TYPE)[0]
+
+    def _embed(self, texts: list[str], *, task_type: str) -> list[list[float]]:
+        status, body = self._request(self._payload(texts, task_type=task_type))
         if status != 200:
             raise EmbeddingProviderUnavailable(
                 f"the embedding provider answered {status}: "
@@ -373,20 +395,26 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         except ValueError as exc:
             raise EmbeddingDimensionMismatch(str(exc)) from exc
 
-    def _payload(self, texts: list[str]) -> dict[str, Any]:
+    def _payload(
+        self, texts: list[str], *, task_type: str = "RETRIEVAL_DOCUMENT"
+    ) -> dict[str, Any]:
         """The request body for ``texts``.
 
-        ``taskType`` is left unset. Google supports ``RETRIEVAL_DOCUMENT`` and
-        ``RETRIEVAL_QUERY`` with different training, which is the *correct*
-        configuration for RAG — but retrieval is Phase 2.6, and a phase that has not
-        built retrieval should not be emitting query-shaped vectors it cannot yet
-        justify. Recorded here so the omission is a decision rather than an oversight.
+        * ``outputDimensionality`` asks the model for :attr:`dimensions`-wide
+          vectors. ``gemini-embedding-001`` returns 3072 by default and supports
+          shorter outputs, which is what keeps existing 768-wide collections usable
+          after Google retired ``text-embedding-004``.
+        * ``taskType`` is ``RETRIEVAL_DOCUMENT`` for chunks and ``RETRIEVAL_QUERY``
+          for questions: the model is trained with the two modes, and matching
+          them is the documented configuration for retrieval.
         """
         return {
             "requests": [
                 {
                     "model": f"models/{self.model_name}",
                     "content": {"parts": [{"text": text}]},
+                    "taskType": task_type,
+                    "outputDimensionality": self.dimensions,
                 }
                 for text in texts
             ]

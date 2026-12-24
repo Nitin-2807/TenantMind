@@ -186,12 +186,13 @@ class Settings(BaseSettings):
     #: The Gemini embedding model. Configurable because model choice is a
     #: deployment decision (PMP §23 lists several) and because switching models
     #: without switching dimensions is the mistake this pairing below prevents.
-    embedding_model: str = "text-embedding-004"
+    embedding_model: str = "gemini-embedding-001"
     #: Vector width the collection is created with, and the width every returned
     #: vector must have.
     #:
-    #: `text-embedding-004` natively produces 768 dimensions, which is why that is
-    #: the default rather than a round number. Qdrant collections cannot be
+    #: 768 is kept from the original `text-embedding-004` (retired by Google), so
+    #: existing collections stay valid: `gemini-embedding-001` is asked for 768-wide
+    #: vectors with `outputDimensionality`. Qdrant collections cannot be
     #: resized, so a wrong value here is not recoverable by configuration alone —
     #: see `app.storage.qdrant.QdrantVectorStore`, which checks an existing
     #: collection's configured width against this one and refuses rather than
@@ -250,7 +251,29 @@ class Settings(BaseSettings):
     #: provider error surfaced as a failed request, not a configuration this project
     #: should refuse to start over — the model catalogue moves faster than this
     #: file.
-    llm_model: str = "gemini-2.0-flash"
+    llm_model: str = "gemini-3.5-flash"
+    #: A second model tried when the main one keeps failing for a reason another
+    #: model could avoid: a rate limit or quota (``429``), a server fault, a
+    #: timeout, or ``404`` for a model Google has retired. Empty disables it.
+    #: A smaller model has its own quota, which is what makes it a useful fallback.
+    llm_fallback_model: str | None = "gemini-3.5-flash-lite"
+    #: Extra attempts on the *same* model after a retryable failure, before moving
+    #: on to the fallback. 0 disables retries.
+    llm_max_retries: int = 1
+    #: Wait before the first retry, in seconds; doubled for each further retry.
+    llm_retry_backoff_seconds: float = 1.0
+
+    # -- Answer verification -----------------------------------------------
+    #: Ask a second, smaller model whether each generated answer is supported by
+    #: the excerpts it cites. One extra model call per answered question.
+    answer_verification_enabled: bool = True
+    #: The model that checks answers. Smaller and cheaper than ``llm_model``.
+    answer_verification_model: str = "gemini-3.5-flash-lite"
+    #: What happens to an answer the checker says is *not* supported:
+    #: ``flag`` returns it with ``verification="unsupported"`` so the UI can warn;
+    #: ``block`` replaces it with a fixed sentence that points to the sources.
+    #: If the checker itself fails, the answer is returned as ``not_checked``.
+    answer_verification_mode: Literal["flag", "block"] = "flag"
 
     # -- Retrieval (Phase 4) ---------------------------------------------
     #: How many chunks a query retrieves.
@@ -491,6 +514,10 @@ class Settings(BaseSettings):
             raise ValueError("query_max_question_chars must be at least 1")
         if not self.llm_model.strip():
             raise ValueError("llm_model must not be blank")
+        if self.llm_max_retries < 0 or self.llm_max_retries > 5:
+            raise ValueError("llm_max_retries must be between 0 and 5")
+        if self.llm_retry_backoff_seconds < 0:
+            raise ValueError("llm_retry_backoff_seconds must not be negative")
 
         # `redis_url` is the Celery broker and result backend as of Phase 5 Step 1.
         # The check is on the *scheme*, not on reachability: refusing at
