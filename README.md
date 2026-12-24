@@ -15,7 +15,7 @@ It is not a document chatbot. It is a production-oriented backend exercise in se
 - **Admin user management** — invite users, assign roles, deactivate accounts
 - **Password security** — Argon2id hashing, minimum 12 characters
 - **Refresh token revocation** — immediate logout, prevents session renewal
-- **Rate limiting** — Redis-backed: questions per user per minute, and failed sign-ins per account (optionally per client address)
+- **Rate limiting** — Redis-backed: questions per user per minute, and failed sign-ins per account and per client address
 - **Audit logging** — immutable trail of admin actions
 
 ### Document Ingestion
@@ -107,7 +107,7 @@ Frontend
 - **Role hierarchy** — admin > editor > viewer, enforced at API + retrieval layers
 - **Refresh token revocation** — SHA-256 stored, rotation on use, immediate revocation on logout
 - **Password hashing** — Argon2id (m=65536, t=3, p=4), verified via `passlib`
-- **Rate limiting** — Redis-backed: 60 questions per user per minute; sign-in locks for 15 minutes after 5 failures for one account (an optional per-address limit is off by default)
+- **Rate limiting** — Redis-backed: 60 questions per user per minute; sign-in locks for 15 minutes after 5 failures for one account or 30 from one client address (see `LOGIN_TRUSTED_PROXIES` and `TRUST_FORWARDED_FOR` in `.env.example`)
 - **Upload limits** — 10 MB max, enforced at streaming write (413 before full receive)
 - **Prompt injection defense** — evidence never concatenated into instructions, strict field separation in generation
 - **Secrets** — environment variables only, `SecretStr` in Settings, masked in logs/repr

@@ -79,6 +79,19 @@ class TestCounters:
 
         throttle.check(tenant_slug="acme", email="a@acme.test", address="1.1.1.1")
 
+    def test_an_unknown_address_skips_only_the_address_counter(self) -> None:
+        throttle = _throttle(FakeRedis(), account=3, address=1)
+        for index in range(5):
+            throttle.record_failure(
+                tenant_slug="acme", email=f"u{index}@acme.test", address=None
+            )
+        throttle.check(tenant_slug="acme", email="new@acme.test", address=None)
+
+        for _ in range(3):
+            throttle.record_failure(tenant_slug="acme", email="a@acme.test", address=None)
+        with pytest.raises(LoginThrottled):
+            throttle.check(tenant_slug="acme", email="a@acme.test", address=None)
+
     def test_zero_disables_a_counter(self) -> None:
         throttle = _throttle(FakeRedis(), account=0, address=0)
         for _ in range(50):
@@ -121,8 +134,21 @@ class TestClientAddress:
             == "198.51.100.7"
         )
 
-    def test_garbage_in_the_header_falls_back_to_the_peer(self) -> None:
-        assert resolve_client_address("127.0.0.1", "not-an-ip", ["127.0.0.1"]) == "127.0.0.1"
+    def test_garbage_in_the_header_means_no_known_client(self) -> None:
+        assert resolve_client_address("127.0.0.1", "not-an-ip", ["127.0.0.1"]) is None
+
+    def test_a_trusted_proxy_that_names_no_client_is_not_a_bucket(self) -> None:
+        """Counting the proxy's own address would lock every visitor out together."""
+        assert resolve_client_address("127.0.0.1", None, ["127.0.0.1"]) is None
+        assert resolve_client_address("127.0.0.1", "127.0.0.1", ["127.0.0.1"]) is None
+
+    def test_every_listed_hop_is_skipped(self) -> None:
+        assert (
+            resolve_client_address(
+                "127.0.0.1", "198.51.100.7, 10.0.0.2", ["127.0.0.1", "10.0.0.2"]
+            )
+            == "198.51.100.7"
+        )
 
     def test_no_peer_is_one_shared_bucket(self) -> None:
         assert resolve_client_address(None, None, []) == "unknown"
@@ -199,6 +225,21 @@ class TestLoginEndpoint:
         assert response.status_code == 429
 
 
+class TestAddressLimitOnTheEndpoint:
+    def test_the_address_limit_applies_by_default_to_a_direct_caller(
+        self, api_app: FastAPI, api_client: TestClient
+    ) -> None:
+        """Thirty failures across different accounts from one address are enough."""
+        fake = FakeRedis()
+        api_app.dependency_overrides[get_redis_client] = lambda: fake
+        for index in range(30):
+            assert login(
+                api_client, email=f"u{index}@acme.test", password=WRONG
+            ).status_code == 401
+
+        assert login(api_client, email="fresh@acme.test", password=WRONG).status_code == 429
+
+
 class TestSettings:
     def test_negative_limits_are_refused(self) -> None:
         with pytest.raises(ValueError):
@@ -210,9 +251,9 @@ class TestSettings:
         monkeypatch.setenv("LOGIN_TRUSTED_PROXIES", "10.0.0.5, 10.0.0.6")
         assert make_settings().login_trusted_proxies == ["10.0.0.5", "10.0.0.6"]
 
-    def test_the_address_counter_is_off_and_nothing_is_trusted_by_default(self) -> None:
-        """Next.js forwards a client-written X-Forwarded-For, so neither may be on by default."""
+    def test_both_counters_are_on_by_default(self) -> None:
+        """The local Next.js server is the one trusted proxy; it strips client headers."""
         settings = make_settings()
         assert settings.login_max_failures_per_account == 5
-        assert settings.login_max_failures_per_address == 0
-        assert settings.login_trusted_proxies == []
+        assert settings.login_max_failures_per_address == 30
+        assert settings.login_trusted_proxies == ["127.0.0.1", "::1"]

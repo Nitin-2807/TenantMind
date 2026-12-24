@@ -366,22 +366,22 @@ class Settings(BaseSettings):
     #: Failed sign-ins allowed per account (tenant slug + email) in one window
     #: before ``POST /auth/login`` answers ``429``. 0 disables the counter.
     login_max_failures_per_account: int = 5
-    #: Failed sign-ins allowed per client address in one window. **Off by
-    #: default (0)**: behind the Next.js proxy every visitor arrives from the
-    #: proxy's address, and Next.js forwards the client's own ``X-Forwarded-For``
-    #: unchanged without adding the real address — so the counter would either be
-    #: one bucket for everyone (an attacker could lock all users out) or trust a
-    #: header the client wrote. Turn it on when a proxy you control (nginx, a load
-    #: balancer) sets ``X-Forwarded-For``, and list it in ``login_trusted_proxies``.
-    login_max_failures_per_address: int = 0
+    #: Failed sign-ins allowed per client address in one window. Higher than the
+    #: per-account limit because several people can share one address (an office
+    #: network). 0 disables. A request whose client address cannot be known (it
+    #: came from a trusted proxy that named no client) is not counted here; see
+    #: :func:`app.core.login_throttle.resolve_client_address`.
+    login_max_failures_per_address: int = 30
     #: Length of the login-failure window, in seconds (15 minutes).
     login_failure_window_seconds: int = 900
-    #: Addresses of reverse proxies whose ``X-Forwarded-For`` entries are believed
-    #: when working out the client address, for the per-address counter. Empty by
-    #: default: nothing is trusted, so the header cannot be spoofed. List every
-    #: proxy hop between the client and the API (for example the load balancer
-    #: and the Next.js server).
-    login_trusted_proxies: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    #: Proxies whose ``X-Forwarded-For`` entries are believed when working out the
+    #: client address. The default is the Next.js server on the same host, which
+    #: removes client-written forwarding headers unless ``TRUST_FORWARDED_FOR=true``
+    #: is set on it (see ``frontend/src/proxy.ts``). Add every other hop between
+    #: the client and the API, such as a load balancer or a Next.js container.
+    login_trusted_proxies: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["127.0.0.1", "::1"]
+    )
 
     # -- Query cache (Phase 7) -------------------------------------------
     #: Time-to-live for cached query responses, in seconds.

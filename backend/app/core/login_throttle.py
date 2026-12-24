@@ -4,9 +4,9 @@ Two counters of **failed** sign-ins, both kept in Redis:
 
 * **per account** — the tenant slug and email together, so one person's password
   cannot be guessed at speed (default 5 failures per 15 minutes);
-* **per client address** — so one machine cannot work through many accounts.
-  Off by default; see ``Settings.login_max_failures_per_address`` for why it
-  needs a proxy that sets ``X-Forwarded-For``.
+* **per client address** — so one machine cannot work through many accounts
+  (default 30 failures per 15 minutes). See :func:`resolve_client_address` for
+  how the address is worked out behind the Next.js proxy.
 
 Only failures count, and a successful sign-in clears the account counter, so a
 person who mistypes once is never locked out. A blocked request is refused
@@ -65,27 +65,31 @@ def address_key(client_address: str) -> str:
 
 def resolve_client_address(
     peer: str | None, forwarded_for: str | None, trusted_proxies: Iterable[str]
-) -> str:
-    """The address to throttle: the peer, or the client a trusted proxy names.
+) -> str | None:
+    """The address to throttle, or ``None`` when no client address is known.
 
-    ``X-Forwarded-For`` is only believed when the direct peer is a proxy the
-    operator listed — otherwise any caller could send a fresh made-up address on
-    every request and never be throttled. The header is read from the right,
-    skipping trusted proxies, so the first untrusted hop is the one a trusted
-    proxy actually saw; entries further left were supplied by the client.
+    * The direct peer is used as-is unless it is a proxy the operator listed.
+    * From a listed proxy, ``X-Forwarded-For`` is read from the right, skipping
+      listed proxies, so the first unlisted hop is the one a trusted proxy saw;
+      entries further left were written by the client and are ignored.
+    * If the request came from a listed proxy that named no client (the Next.js
+      frontend strips the header unless told a proxy in front sets it), the
+      answer is ``None``. Counting that request against the proxy's own address
+      would put every visitor in one bucket, so a handful of bad sign-ins could
+      lock everyone out; the per-account limit still applies.
     """
     trusted = {proxy.strip() for proxy in trusted_proxies if proxy.strip()}
     address = peer or UNKNOWN_CLIENT
-    if address not in trusted or not forwarded_for:
+    if address not in trusted:
         return address
-    for hop in reversed([part.strip() for part in forwarded_for.split(",")]):
+    for hop in reversed([part.strip() for part in (forwarded_for or "").split(",")]):
         if not hop or hop in trusted:
             continue
         try:
             return str(ipaddress.ip_address(hop))
         except ValueError:
-            return address
-    return address
+            return None
+    return None
 
 
 @dataclass(frozen=True)
@@ -100,13 +104,15 @@ class LoginThrottle:
     max_failures_per_address: int
     window_seconds: int
 
-    def _limits(self, tenant_slug: str, email: str, address: str) -> list[tuple[str, int]]:
-        return [
-            (account_key(tenant_slug, email), self.max_failures_per_account),
-            (address_key(address), self.max_failures_per_address),
-        ]
+    def _limits(
+        self, tenant_slug: str, email: str, address: str | None
+    ) -> list[tuple[str, int]]:
+        limits = [(account_key(tenant_slug, email), self.max_failures_per_account)]
+        if address is not None:
+            limits.append((address_key(address), self.max_failures_per_address))
+        return limits
 
-    def check(self, *, tenant_slug: str, email: str, address: str) -> None:
+    def check(self, *, tenant_slug: str, email: str, address: str | None) -> None:
         """Refuse the attempt if either counter has reached its limit.
 
         Raises:
@@ -123,7 +129,9 @@ class LoginThrottle:
         except redis.RedisError as exc:
             logger.warning("login throttle check failed, allowing the attempt: %s", exc)
 
-    def record_failure(self, *, tenant_slug: str, email: str, address: str) -> None:
+    def record_failure(
+        self, *, tenant_slug: str, email: str, address: str | None
+    ) -> None:
         """Count one failed sign-in against both the account and the address."""
         try:
             for key, limit in self._limits(tenant_slug, email, address):

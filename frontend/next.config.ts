@@ -14,9 +14,10 @@ import type { NextConfig } from "next";
  *   when the app is **built**: `next build` writes the rewrite target into the
  *   build output, so changing it for `next start` alone has no effect. Set it
  *   in the build step (e.g. the Docker build) as well as at runtime.
- * - The proxy forwards the client's own `X-Forwarded-For` header unchanged and
- *   does not add the client's address, so the API must not trust that header
- *   from this server alone (see `LOGIN_TRUSTED_PROXIES` in `.env.example`).
+ * - The rewrite would forward the client's own `X-Forwarded-For` header
+ *   unchanged and adds no client address, so `src/proxy.ts` removes
+ *   client-written forwarding headers unless `TRUST_FORWARDED_FOR=true` (set it
+ *   only behind a reverse proxy that writes the header itself).
  * - `NEXT_PUBLIC_API_BASE_URL` (optional, read by the API client) lets a
  *   deployment point the client at a full backend URL instead of the proxy.
  */

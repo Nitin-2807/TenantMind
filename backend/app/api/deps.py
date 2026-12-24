@@ -61,10 +61,13 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.identity import AuthenticatedIdentity
 from app.core.security import TokenValidationError
+from app.db.session import DbSession
+from app.models.user import User
 from app.rag.embeddings import (
     EmbeddingProvider,
     EmbeddingProviderUnavailable,
@@ -153,11 +156,54 @@ def get_current_identity(
         raise unauthorized from exc
 
 
+def get_live_identity(
+    identity: Annotated[AuthenticatedIdentity, Depends(get_current_identity)],
+    session: Session = DbSession,
+) -> AuthenticatedIdentity:
+    """The token's identity, confirmed against the user's current row.
+
+    The token proves who the caller *was* when it was issued. Before this check,
+    a removed or deactivated user, or one whose role had just been lowered, kept
+    their old access until the token expired (up to 15 minutes). This costs one
+    primary-key lookup per request.
+
+    The role is still the token's. A token whose role no longer matches the user
+    is refused rather than silently upgraded or downgraded; the client's refresh
+    then issues one with the current role (a role change also revokes refresh
+    tokens, so in practice the user signs in again). Every role-guarded route
+    reaches this through :func:`app.api.rbac.require_role`.
+
+    Raises:
+        fastapi.HTTPException: the same ``401`` as any other authentication failure.
+    """
+    user = session.get(User, identity.user_id)
+    if user is None or user.tenant_id != identity.tenant_id:
+        reason: str | None = "the user no longer exists in this tenant"
+    elif not user.is_active:
+        reason = "the user is deactivated"
+    elif user.role != identity.role:
+        reason = "the user's role has changed since the token was issued"
+    else:
+        reason = None
+    if reason is not None:
+        _logger.warning("access token rejected: %s", reason)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=UNAUTHORIZED_DETAIL,
+            headers={"WWW-Authenticate": WWW_AUTHENTICATE_VALUE},
+        )
+    return identity
+
+
 #: The annotated form to use as a route parameter type. Declared here rather
 #: than repeated per route so that every protected endpoint depends on the same
 #: function object, which is what makes
 #: ``app.dependency_overrides[get_current_identity]`` work in tests.
 CurrentIdentity = Annotated[AuthenticatedIdentity, Depends(get_current_identity)]
+
+#: :data:`CurrentIdentity`, additionally confirmed against the user's current row
+#: (exists, active, same role). What :func:`app.api.rbac.require_role` uses.
+LiveIdentity = Annotated[AuthenticatedIdentity, Depends(get_live_identity)]
 
 #: The annotated form for a route that needs the application settings but does
 #: not need an identity — the unauthenticated endpoints.

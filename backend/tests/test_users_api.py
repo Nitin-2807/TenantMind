@@ -817,20 +817,16 @@ class TestChangeRole:
         assert auth_settings.jwt_signing_key()
         assert theirs
 
-    def test_an_already_issued_access_token_is_still_valid_until_it_expires(
+    def test_an_already_issued_access_token_stops_working_at_once(
         self, api_client: TestClient, tenant_a: tuple[Tenant, User],
         make_committed_account: AccountFactory, auth_settings: Settings,
     ) -> None:
-        """The documented residual window, asserted rather than assumed.
+        """A demoted administrator loses admin access on their next request.
 
-        A demoted administrator keeps the access token they are holding for up to
-        :attr:`Settings.access_token_expire_minutes`. There is no access-token
-        blocklist — that is decision D019, and closing this window would mean
-        tracking every token ever issued, which is the opposite of what the
-        stateless design buys.
-
-        The refresh-token revocation in the test above is what bounds it to one
-        token lifetime rather than indefinitely.
+        This used to be a documented residual window: the stale token kept its
+        ``admin`` claim for up to :attr:`Settings.access_token_expire_minutes`.
+        :func:`app.api.deps.get_live_identity` now compares the claim with the
+        user's current role, so the token is refused with ``401``.
         """
         tenant, admin = tenant_a
         _t, second_admin = make_committed_account(
@@ -846,12 +842,15 @@ class TestChangeRole:
             "viewer",
         )
 
-        # Still accepted — the claim it carries is `admin`, and it is unexpired.
-        assert listing(api_client, stale_token).status_code == 200
-        claims = decode_token(
-            stale_token, expected_type=TokenType.ACCESS, app_settings=auth_settings
+        assert listing(api_client, stale_token).status_code == 401
+        # A token carrying the new role works, and is a viewer's.
+        fresh = create_access_token(
+            subject=second_admin.id,
+            tenant_id=tenant.id,
+            role=UserRole.VIEWER,
+            app_settings=auth_settings,
         )
-        assert claims.role == "admin"
+        assert listing(api_client, fresh).status_code == 403
 
     def test_a_no_op_change_does_not_end_the_targets_session(
         self, api_client: TestClient, tenant_a: tuple[Tenant, User],
@@ -955,14 +954,11 @@ class TestChangeRole:
         _t, second = make_committed_account(
             slug="acme", email=EDITOR_EMAIL, role=UserRole.ADMIN
         )
-        actor = token_for(second, tenant, auth_settings)
-        assert patch_role(
-            api_client, token_for(admin, tenant, auth_settings), second.id, "viewer"
-        ).status_code == 200
-
-        # The survivor is the only active administrator, so their own demotion
-        # is the last one that would empty the role.
+        actor = token_for(admin, tenant, auth_settings)
         assert patch_role(api_client, actor, second.id, "viewer").status_code == 200
+
+        # The caller is now the only active administrator, so their own demotion
+        # is the last one that would empty the role.
         assert patch_role(api_client, actor, admin.id, "viewer").status_code == 409
 
         with read_only() as session:
@@ -1330,13 +1326,10 @@ class TestDelete:
         self, api_client: TestClient, tenant_a: tuple[Tenant, User],
         make_committed_account: AccountFactory, auth_settings: Settings,
     ) -> None:
-        """A token issued before deletion still authenticates, but reaches nothing.
+        """A token issued before deletion is refused on the very next request.
 
-        The token is stateless and unexpired, so the identity dependency still
-        accepts it — that is decision D019 again. What it cannot do is reach a
-        user row, because the operations it could reach are all scoped lookups.
-        The practical blast radius of a deleted account is therefore limited to
-        routes that need no row, which today is none.
+        It is still a validly signed, unexpired token, but
+        :func:`app.api.deps.get_live_identity` finds no user behind it.
         """
         tenant, admin = tenant_a
         _t, second_admin = make_committed_account(
@@ -1347,11 +1340,9 @@ class TestDelete:
 
         assert destroy(api_client, actor, second_admin.id).status_code == 204
 
-        # The stale token is still *authenticated* …
-        assert listing(api_client, stale).status_code == 200
-        # … but the deleted user is unreachable through every scoped operation.
-        assert patch_role(api_client, stale, second_admin.id, "viewer").status_code == 404
-        assert destroy(api_client, stale, second_admin.id).status_code == 404
+        assert listing(api_client, stale).status_code == 401
+        assert patch_role(api_client, stale, second_admin.id, "viewer").status_code == 401
+        assert destroy(api_client, stale, second_admin.id).status_code == 401
 
 
 # ---------------------------------------------------------------------------

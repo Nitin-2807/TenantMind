@@ -430,6 +430,7 @@ def world(
         tenant_a: uuid.UUID
         tenant_b: uuid.UUID
         user_a: uuid.UUID
+        user_b: uuid.UUID
         make_token: Callable[[uuid.UUID, uuid.UUID], str]
 
         def reloaded(self, document_id: uuid.UUID) -> Document:
@@ -468,7 +469,15 @@ def world(
         password_hash=hash_password("correct horse battery staple"),
         role="admin",  # type: ignore[arg-type]
     )
-    session.add(user_a)
+    # Each tenant has its own administrator: a token must name a user who
+    # really belongs to its tenant, or the API refuses it.
+    user_b = User(
+        tenant_id=tenant_b.id,
+        email=f"upload-b-{suffix}@example.com",
+        password_hash=hash_password("correct horse battery staple"),
+        role="admin",  # type: ignore[arg-type]
+    )
+    session.add_all([user_a, user_b])
     session.commit()
 
     def _token(tenant_id: uuid.UUID, user_id: uuid.UUID) -> str:
@@ -485,6 +494,7 @@ def world(
         tenant_a=tenant_a.id,
         tenant_b=tenant_b.id,
         user_a=user_a.id,
+        user_b=user_b.id,
         make_token=_token,
     )
 
@@ -566,7 +576,7 @@ class TestUploadFlowsThroughTheBroker:
         it, in that order.
         """
         assert worker is not None
-        token = world.make_token(world.tenant_b, world.user_a)
+        token = world.make_token(world.tenant_b, world.user_b)
 
         response = upload(
             live_api,
