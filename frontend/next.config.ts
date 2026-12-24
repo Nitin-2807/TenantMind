@@ -10,7 +10,13 @@ import type { NextConfig } from "next";
  * exactly as the backend mounts it.
  *
  * - `BACKEND_URL` is a *server-side only* variable used by the proxy. It is
- *   never exposed to the browser (it has no `NEXT_PUBLIC_` prefix).
+ *   never exposed to the browser (it has no `NEXT_PUBLIC_` prefix). It is read
+ *   when the app is **built**: `next build` writes the rewrite target into the
+ *   build output, so changing it for `next start` alone has no effect. Set it
+ *   in the build step (e.g. the Docker build) as well as at runtime.
+ * - The proxy forwards the client's own `X-Forwarded-For` header unchanged and
+ *   does not add the client's address, so the API must not trust that header
+ *   from this server alone (see `LOGIN_TRUSTED_PROXIES` in `.env.example`).
  * - `NEXT_PUBLIC_API_BASE_URL` (optional, read by the API client) lets a
  *   deployment point the client at a full backend URL instead of the proxy.
  */

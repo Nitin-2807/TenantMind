@@ -15,7 +15,7 @@ It is not a document chatbot. It is a production-oriented backend exercise in se
 - **Admin user management** — invite users, assign roles, deactivate accounts
 - **Password security** — Argon2id hashing, minimum 12 characters
 - **Refresh token revocation** — immediate logout, prevents session renewal
-- **Rate limiting** — declared framework (Redis-backed, not yet enforced)
+- **Rate limiting** — Redis-backed: questions per user per minute, and failed sign-ins per account (optionally per client address)
 - **Audit logging** — immutable trail of admin actions
 
 ### Document Ingestion
@@ -107,7 +107,7 @@ Frontend
 - **Role hierarchy** — admin > editor > viewer, enforced at API + retrieval layers
 - **Refresh token revocation** — SHA-256 stored, rotation on use, immediate revocation on logout
 - **Password hashing** — Argon2id (m=65536, t=3, p=4), verified via `passlib`
-- **Rate limiting** — declared (60/min, 60s window), Redis-backed, not yet enforced
+- **Rate limiting** — Redis-backed: 60 questions per user per minute; sign-in locks for 15 minutes after 5 failures for one account (an optional per-address limit is off by default)
 - **Upload limits** — 10 MB max, enforced at streaming write (413 before full receive)
 - **Prompt injection defense** — evidence never concatenated into instructions, strict field separation in generation
 - **Secrets** — environment variables only, `SecretStr` in Settings, masked in logs/repr
@@ -344,7 +344,7 @@ An evaluation package exists at `backend/evaluation/` with:
 - **Reranker optional** — requires `sentence-transformers` + `torch` (CUDA wheel, not in default deps)
 - **PostgreSQL-specific BM25** — relies on `tsvector`/`GIN`, not portable to other SQL databases
 - **Gemini API dependency** — generation requires external API key, subject to Google rate limits/quota
-- **Rate limiting declared not enforced** — Redis-backed limiting not yet implemented
+- **Rate limiting is fail-open** — if Redis is down, question and sign-in limits are not applied (Argon2 still makes each password guess slow)
 - **No SSO/SAML** — local auth only
 - **Single-region** — no multi-region replication for Qdrant/Redis/PostgreSQL
 - **Evaluation stand-ins** — Phase 8 results use lexical-hash/extractive providers, not Gemini

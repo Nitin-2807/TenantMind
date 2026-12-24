@@ -356,11 +356,32 @@ class Settings(BaseSettings):
     #: store at ``tmp_path``.
     storage_root: Path = Path("storage")
 
-    # -- Rate limiting (Phase 5) -----------------------------------------
-    # Declared only; Redis-backed limiting is not implemented.
+    # -- Rate limiting (Phase 7: questions) -------------------------------
+    # Questions per user per window, enforced on POST /query and /query/stream.
     rate_limit_per_minute: int = 60
     #: Rate limit window in seconds. Default 60 matches ``rate_limit_per_minute``.
     rate_limit_window_seconds: int = 60
+
+    # -- Login throttling -------------------------------------------------
+    #: Failed sign-ins allowed per account (tenant slug + email) in one window
+    #: before ``POST /auth/login`` answers ``429``. 0 disables the counter.
+    login_max_failures_per_account: int = 5
+    #: Failed sign-ins allowed per client address in one window. **Off by
+    #: default (0)**: behind the Next.js proxy every visitor arrives from the
+    #: proxy's address, and Next.js forwards the client's own ``X-Forwarded-For``
+    #: unchanged without adding the real address — so the counter would either be
+    #: one bucket for everyone (an attacker could lock all users out) or trust a
+    #: header the client wrote. Turn it on when a proxy you control (nginx, a load
+    #: balancer) sets ``X-Forwarded-For``, and list it in ``login_trusted_proxies``.
+    login_max_failures_per_address: int = 0
+    #: Length of the login-failure window, in seconds (15 minutes).
+    login_failure_window_seconds: int = 900
+    #: Addresses of reverse proxies whose ``X-Forwarded-For`` entries are believed
+    #: when working out the client address, for the per-address counter. Empty by
+    #: default: nothing is trusted, so the header cannot be spoofed. List every
+    #: proxy hop between the client and the API (for example the load balancer
+    #: and the Next.js server).
+    login_trusted_proxies: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     # -- Query cache (Phase 7) -------------------------------------------
     #: Time-to-live for cached query responses, in seconds.
@@ -396,7 +417,7 @@ class Settings(BaseSettings):
             return value
         return (PROJECT_ROOT / value).absolute()
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("cors_origins", "login_trusted_proxies", mode="before")
     @classmethod
     def _parse_cors_origins(cls, value: Any) -> Any:
         """Accept a JSON array, a comma-separated string, or a real list.
@@ -412,6 +433,15 @@ class Settings(BaseSettings):
         if raw.startswith("["):
             return json.loads(raw)
         return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+    @model_validator(mode="after")
+    def _validate_login_throttle(self) -> Settings:
+        """Refuse negative limits and a window too short to slow anyone down."""
+        if self.login_max_failures_per_account < 0 or self.login_max_failures_per_address < 0:
+            raise ValueError("login failure limits must be 0 (disabled) or positive")
+        if self.login_failure_window_seconds < 1:
+            raise ValueError("login_failure_window_seconds must be at least 1")
+        return self
 
     @model_validator(mode="after")
     def _validate_ingestion_settings(self) -> Settings:

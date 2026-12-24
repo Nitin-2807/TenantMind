@@ -119,6 +119,26 @@ it("shows a friendly message for rejected credentials (401)", async () => {
   expect(push).not.toHaveBeenCalled();
 });
 
+it("says how long to wait after too many failed sign-ins (429)", async () => {
+  const user = userEvent.setup();
+  mockFetchByUrl(() =>
+    jsonResponse({
+      status: 429,
+      body: { detail: "Too many sign-in attempts. Try again in 15 minutes." },
+      headers: { "Retry-After": "840" },
+    }),
+  );
+  renderLogin();
+
+  await fillValidCredentials(user);
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+  expect(
+    await screen.findByText("Too many sign-in attempts. Try again in 14 minutes."),
+  ).toBeInTheDocument();
+  expect(push).not.toHaveBeenCalled();
+});
+
 it("explains an expired session with a dismissible banner", async () => {
   const user = userEvent.setup();
   window.localStorage.setItem("tm.session_expired", "1");

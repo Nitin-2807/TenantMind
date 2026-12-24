@@ -49,11 +49,18 @@ first.
 from __future__ import annotations
 
 import logging
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import UNAUTHORIZED_DETAIL, WWW_AUTHENTICATE_VALUE, AppSettings
+from app.core.login_throttle import (
+    LoginThrottle,
+    LoginThrottled,
+    resolve_client_address,
+)
+from app.core.redis import RedisClient
 from app.db.session import DbSession
 from app.schemas.auth import (
     LoginRequest,
@@ -100,6 +107,22 @@ def _unauthorized() -> HTTPException:
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail=UNAUTHORIZED_DETAIL,
         headers={"WWW-Authenticate": WWW_AUTHENTICATE_VALUE},
+    )
+
+
+def _too_many_attempts(retry_after: int) -> HTTPException:
+    """The ``429`` for a sign-in blocked by :mod:`app.core.login_throttle`.
+
+    The detail names the wait in minutes so the login form can show it, and the
+    same message is used whether the account or the address tripped the limit,
+    so the response does not reveal which accounts exist.
+    """
+    minutes = max(1, -(-retry_after // 60))
+    unit = "minute" if minutes == 1 else "minutes"
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail=f"Too many sign-in attempts. Try again in {minutes} {unit}.",
+        headers={"Retry-After": str(retry_after)},
     )
 
 
@@ -175,11 +198,17 @@ def register(
     summary="Authenticate against one tenant and receive a token pair",
     responses={
         status.HTTP_401_UNAUTHORIZED: {"description": "Credentials rejected."},
+        status.HTTP_429_TOO_MANY_REQUESTS: {
+            "description": "Too many failed sign-ins for this account or address."
+        },
     },
 )
 def login(
     payload: LoginRequest,
+    request: Request,
     app_settings: AppSettings,
+    redis_client: RedisClient,
+    x_forwarded_for: Annotated[str | None, Header(include_in_schema=False)] = None,
     session: Session = DbSession,
 ) -> LoginResponse:
     """Authenticate a user and issue an access/refresh pair.
@@ -189,6 +218,29 @@ def login(
     everything afterwards is the ``tenant.id`` the service resolved it to. There
     is no request field that can name the authenticated tenant.
     """
+    throttle = LoginThrottle(
+        client=redis_client,
+        max_failures_per_account=app_settings.login_max_failures_per_account,
+        max_failures_per_address=app_settings.login_max_failures_per_address,
+        window_seconds=app_settings.login_failure_window_seconds,
+    )
+    address = resolve_client_address(
+        request.client.host if request.client else None,
+        # Declared as a parameter rather than read from ``request.headers``: no
+        # module under app/api reaches into the raw request. It only ever picks
+        # the address to throttle, never a tenant or a role.
+        x_forwarded_for,
+        app_settings.login_trusted_proxies,
+    )
+    try:
+        # Before the password is checked, so a blocked caller learns nothing.
+        throttle.check(
+            tenant_slug=payload.tenant_slug, email=payload.email, address=address
+        )
+    except LoginThrottled as exc:
+        _logger.warning("login throttled for %ss", exc.retry_after)
+        raise _too_many_attempts(exc.retry_after) from exc
+
     try:
         user, _tenant, tokens = authenticate(
             session,
@@ -201,7 +253,12 @@ def login(
         # The message is the specific reason — wrong password, unknown tenant —
         # and is exactly what the log needs. The client gets the shared detail.
         _logger.info("login rejected: %s", exc)
+        throttle.record_failure(
+            tenant_slug=payload.tenant_slug, email=payload.email, address=address
+        )
         raise _unauthorized() from exc
+
+    throttle.record_success(tenant_slug=payload.tenant_slug, email=payload.email)
 
     return LoginResponse(
         user=UserResponse.model_validate(user),

@@ -4,7 +4,8 @@ Implements exactly the surface the phase uses — the subset needed by
 :class:`~app.rag.cache.QueryCache` and :class:`~app.rag.rate_limit.RateLimiter`:
 
 * ``get`` / ``setex`` / ``delete`` / ``scan_iter`` for the query cache.
-* ``incr`` / ``expire`` for the fixed-window rate limiter.
+* ``incr`` / ``expire`` for the fixed-window rate limiter, plus ``get`` and
+  ``ttl`` on counters for the login throttle.
 
 Deterministic and synchronous, so tests can seed a cache hit (``seed``) or
 raise the rate-limit counter without a live Redis. Nothing here touches the
@@ -34,6 +35,9 @@ class FakeRedis:
     # -- string commands used by the cache ------------------------------------
 
     def get(self, key: str) -> str | None:
+        if key in self._counters:
+            # Real Redis keeps INCR counters as strings under the same key space.
+            return str(self._counters[key])
         return self.store.get(key)
 
     def setex(self, key: str, time: int, value: str) -> None:
@@ -69,3 +73,9 @@ class FakeRedis:
     def expire(self, key: str, time: int) -> bool:
         self.expiries[key] = time
         return True
+
+    def ttl(self, key: str) -> int:
+        """Seconds left, as Redis reports it: ``-2`` missing, ``-1`` no expiry."""
+        if key not in self._counters and key not in self.store:
+            return -2
+        return self.expiries.get(key, -1)
