@@ -475,7 +475,7 @@ class QdrantVectorStore:
         self,
         tenant_id: uuid.UUID,
         *,
-        vector: Sequence[float],
+        vector: list[float],
         limit: int,
         role: UserRole,
     ) -> list[models.ScoredPoint]:
