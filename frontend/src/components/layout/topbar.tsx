@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, type RefObject } from "react";
 
 import { getTenantSlug } from "@/lib/auth/tokens";
 import type { User } from "@/lib/types";
@@ -20,10 +20,14 @@ export function Topbar({
   user,
   onLogout,
   onMenuClick,
+  menuButtonRef,
+  menuOpen = false,
 }: {
   user: User;
   onLogout: () => Promise<void> | void;
   onMenuClick: () => void;
+  menuButtonRef?: RefObject<HTMLButtonElement | null>;
+  menuOpen?: boolean;
 }) {
   const router = useRouter();
   const [signingOut, setSigningOut] = useState(false);
@@ -43,15 +47,17 @@ export function Topbar({
     <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border bg-surface/80 px-4 backdrop-blur sm:px-6">
       {/* Mobile: brand + menu; the brand doubles as the home link. */}
       <div className="flex items-center gap-2 lg:hidden">
-        <Button
-          variant="ghost"
-          size="sm"
+        <button
+          ref={menuButtonRef}
+          type="button"
           onClick={onMenuClick}
           aria-label="Open navigation menu"
-          className="h-9 w-9 px-0"
+          aria-expanded={menuOpen}
+          aria-haspopup="dialog"
+          className="flex h-9 w-9 items-center justify-center rounded-lg text-foreground transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <MenuIcon className="h-5 w-5" />
-        </Button>
+        </button>
         <span className="text-sm font-semibold text-foreground">TenantMind</span>
       </div>
 

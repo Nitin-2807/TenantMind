@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 
 import { PageHeader } from "@/components/layout/page-header";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClassName } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Spinner } from "@/components/ui/spinner";
@@ -33,6 +33,7 @@ export default function HistoryPage() {
       // Based on typical pagination, if items.length === limit, maybe more exist
       setHasOlder(response.items.length === limit);
       setHasNewer(newOffset > 0);
+      if (typeof window !== "undefined") window.scrollTo?.({ top: 0, behavior: "smooth" });
     } catch (err) {
       const message =
         err instanceof Error
@@ -87,14 +88,14 @@ export default function HistoryPage() {
   };
 
   return (
-    <div className="container mx-auto max-w-4xl px-4 py-6">
+    <div className="mx-auto w-full max-w-4xl">
       <PageHeader
         title="Query History"
         description="Your past questions and answers"
       />
 
       {loading && items.length === 0 ? (
-        <div className="flex items-center justify-center py-12">
+        <div className="flex items-center justify-center py-12" aria-label="Loading history">
           <Spinner size="md" />
         </div>
       ) : error ? (
@@ -103,11 +104,11 @@ export default function HistoryPage() {
         <EmptyState
           icon={<HistoryIcon className="h-10 w-10" />}
           title="No questions yet"
-          description="Start asking questions to build your history"
+          description="Questions you ask the assistant appear here, with their answers and sources."
           action={
-            <Button>
-              <Link href="/assistant">Ask your first question</Link>
-            </Button>
+            <Link href="/assistant" className={buttonClassName()}>
+              Ask your first question
+            </Link>
           }
         />
       ) : (
@@ -117,22 +118,27 @@ export default function HistoryPage() {
           ))}
 
           {(hasOlder || hasNewer) && (
-            <div className="flex items-center justify-between pt-4">
+            <nav aria-label="History pages" className="flex items-center justify-between gap-3 pt-4">
               <Button
-                variant="ghost"
+                variant="outline"
+                size="sm"
                 onClick={handleNewer}
                 disabled={!hasNewer || loading}
               >
-                Newer
+                ← Newer
               </Button>
+              <span className="text-xs text-muted" aria-live="polite">
+                {loading ? "Loading…" : `Showing ${offset + 1}–${offset + items.length}`}
+              </span>
               <Button
-                variant="ghost"
+                variant="outline"
+                size="sm"
                 onClick={handleOlder}
                 disabled={!hasOlder || loading}
               >
-                Older
+                Older →
               </Button>
-            </div>
+            </nav>
           )}
         </div>
       )}

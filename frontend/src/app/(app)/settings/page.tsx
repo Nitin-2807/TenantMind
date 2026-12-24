@@ -31,7 +31,7 @@ function SettingsContent() {
   if (!user) return null;
 
   return (
-    <div className="container mx-auto max-w-4xl space-y-6 px-4 py-6">
+    <div className="mx-auto w-full max-w-4xl space-y-6">
       <PageHeader title="Settings" description="Manage your account and workspace" />
 
       <Card>

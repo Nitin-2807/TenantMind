@@ -12,11 +12,12 @@
  *   upload = admin + editor, delete = admin, viewing = everyone.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { documentsApi } from "@/lib/api";
 import { useAuth } from "@/lib/auth/auth-provider";
-import type { Document } from "@/lib/types";
+import type { Document, DocumentStatus } from "@/lib/types";
+import { VALIDATION } from "@/lib/validation";
 import { useProcessingDocuments } from "@/hooks/use-document-status";
 
 import { DeleteDocumentDialog } from "@/components/documents/delete-document-dialog";
@@ -27,6 +28,8 @@ import { DocumentsIcon, UploadIcon } from "@/components/icons";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { ErrorState } from "@/components/ui/error-state";
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/ui/toaster";
@@ -45,6 +48,8 @@ export default function DocumentsPage() {
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [uploadOpen, setUploadOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Document | null>(null);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<DocumentStatus | "all">("all");
 
   const fetchList = useCallback(async (): Promise<Document[]> => {
     const response = await documentsApi.listDocuments();
@@ -89,6 +94,17 @@ export default function DocumentsPage() {
   };
 
   const documents = state.status === "ready" ? state.documents : null;
+
+  const visibleDocuments = useMemo(() => {
+    if (!documents) return [];
+    const needle = search.trim().toLowerCase();
+    return documents.filter(
+      (document) =>
+        (statusFilter === "all" || document.status === statusFilter) &&
+        (!needle || document.filename.toLowerCase().includes(needle)),
+    );
+  }, [documents, search, statusFilter]);
+  const filtering = search.trim() !== "" || statusFilter !== "all";
   // Re-poll every few seconds while anything is still processing.
   useProcessingDocuments(documents, refresh);
 
@@ -146,7 +162,7 @@ export default function DocumentsPage() {
           title={uploadAllowed ? "Upload your first document" : "No documents yet"}
           description={
             uploadAllowed
-              ? "Add a .txt, .md, .pdf, or .docx file to start building your knowledge base."
+              ? `Add a ${VALIDATION.allowedUploadExtensions.join(", ")} file (up to ${VALIDATION.uploadMaxBytes / (1024 * 1024)} MB) to start building your knowledge base.`
               : "Documents shared with your role will show up here."
           }
           action={
@@ -158,11 +174,65 @@ export default function DocumentsPage() {
       ) : null}
 
       {state.status === "ready" && state.documents.length > 0 ? (
-        <DocumentsTable
-          documents={state.documents}
-          canDelete={deleteAllowed}
-          onDelete={setDeleteTarget}
-        />
+        <div className="space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+            <div className="flex-1">
+              <label htmlFor="documents-search" className="sr-only">
+                Search documents by name
+              </label>
+              <Input
+                id="documents-search"
+                type="search"
+                placeholder="Search by file name…"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </div>
+            <div className="sm:w-48">
+              <label htmlFor="documents-status" className="sr-only">
+                Filter by status
+              </label>
+              <Select
+                id="documents-status"
+                value={statusFilter}
+                onChange={(event) => setStatusFilter(event.target.value as DocumentStatus | "all")}
+              >
+                <option value="all">All statuses</option>
+                <option value="ready">Ready</option>
+                <option value="processing">Processing</option>
+                <option value="failed">Failed</option>
+              </Select>
+            </div>
+          </div>
+          <p className="text-xs text-muted" aria-live="polite">
+            {filtering
+              ? `${visibleDocuments.length} of ${state.documents.length} documents`
+              : `${state.documents.length} ${state.documents.length === 1 ? "document" : "documents"}`}
+          </p>
+          {visibleDocuments.length > 0 ? (
+            <DocumentsTable
+              documents={visibleDocuments}
+              canDelete={deleteAllowed}
+              onDelete={setDeleteTarget}
+            />
+          ) : (
+            <EmptyState
+              title="No documents match"
+              description="Try another name, or clear the filters."
+              action={
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setSearch("");
+                    setStatusFilter("all");
+                  }}
+                >
+                  Clear filters
+                </Button>
+              }
+            />
+          )}
+        </div>
       ) : null}
 
       {/* Mounted only while open: a fresh mount resets file/selection/errors. */}

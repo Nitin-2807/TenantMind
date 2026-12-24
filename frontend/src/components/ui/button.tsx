@@ -14,8 +14,10 @@ const base =
 const variants: Record<Variant, string> = {
   primary: "bg-primary text-primary-foreground hover:bg-primary-hover",
   secondary: "bg-surface text-foreground border border-border hover:bg-background",
-  outline: "border border-border text-foreground hover:bg-surface",
-  ghost: "text-muted hover:text-foreground hover:bg-surface",
+  // `hover:bg-background`, not `hover:bg-surface`: these variants mostly sit on
+  // surface-coloured cards, where a surface hover would show no change at all.
+  outline: "border border-border bg-surface text-foreground hover:bg-background",
+  ghost: "text-muted hover:text-foreground hover:bg-background",
   danger: "bg-danger text-white hover:bg-danger-hover",
 };
 
@@ -24,6 +26,15 @@ const sizes: Record<Size, string> = {
   md: "h-10 px-4 text-sm",
   lg: "h-11 px-5 text-base",
 };
+
+/** The button look, for a `<Link>` that should read as a button (never nest the two). */
+export function buttonClassName({
+  variant = "primary",
+  size = "md",
+  className,
+}: { variant?: Variant; size?: Size; className?: string } = {}): string {
+  return cn(base, variants[variant], sizes[size], className);
+}
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant;

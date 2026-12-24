@@ -98,7 +98,7 @@ function UsageContent() {
   };
 
   return (
-    <div className="container mx-auto max-w-6xl space-y-6 px-4 py-6">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
       <PageHeader title="Usage" description="Usage statistics" />
 
       {state.status === "loading" && (

@@ -53,8 +53,9 @@ export function FeedbackControls({
         onClick={() => handleFeedback("up")}
         disabled={sending || !queryId}
         aria-label="Helpful"
+        aria-pressed={feedback === "up"}
       >
-        👍 Helpful
+        <span aria-hidden="true">👍</span> Helpful
       </Button>
       <Button
         variant={feedback === "down" ? "danger" : "ghost"}
@@ -62,11 +63,14 @@ export function FeedbackControls({
         onClick={() => handleFeedback("down")}
         disabled={sending || !queryId}
         aria-label="Not helpful"
+        aria-pressed={feedback === "down"}
       >
-        👎 Not helpful
+        <span aria-hidden="true">👎</span> Not helpful
       </Button>
       {feedback && !sending && (
-        <span className="text-xs text-muted">Thanks for your feedback</span>
+        <span className="text-xs text-muted" role="status">
+          Thanks for your feedback
+        </span>
       )}
     </div>
   );

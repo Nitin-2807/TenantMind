@@ -17,6 +17,7 @@ interface MessageBubbleProps {
   feedback?: FeedbackValue | null;
   isError?: boolean;
   errorMessage?: string | null;
+  onFeedbackChange?: (feedback: FeedbackValue) => void;
 }
 
 export function MessageBubble({
@@ -31,11 +32,13 @@ export function MessageBubble({
   feedback = null,
   isError = false,
   errorMessage = null,
+  onFeedbackChange,
 }: MessageBubbleProps) {
   if (role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[80%] rounded-lg bg-primary px-4 py-2 text-primary-foreground">
+        <div className="max-w-[90%] rounded-2xl rounded-br-md bg-primary px-4 py-2 text-primary-foreground sm:max-w-[80%]">
+          <span className="sr-only">You asked: </span>
           <p className="whitespace-pre-wrap text-sm">{content}</p>
         </div>
       </div>
@@ -44,10 +47,12 @@ export function MessageBubble({
 
   // Assistant message
   return (
-    <div className="flex justify-start" aria-live="polite">
-      <div className="max-w-[80%] rounded-lg border border-border bg-surface px-4 py-2">
+    <div className="flex justify-start">
+      <div className="w-full max-w-[95%] rounded-2xl rounded-bl-md border border-border bg-surface px-4 py-3 shadow-sm sm:max-w-[85%]">
         {isError ? (
-          <p className="text-sm text-danger">{errorMessage || "Something went wrong"}</p>
+          <p role="alert" className="text-sm text-danger">
+            {errorMessage || "Something went wrong. Please try again."}
+          </p>
         ) : inFlight && content === "" ? (
           <div className="flex items-center gap-2">
             <Spinner size="sm" />
@@ -69,7 +74,11 @@ export function MessageBubble({
             <p className="whitespace-pre-wrap text-sm text-foreground">{content}</p>
             <CitationsPanel citations={citations} />
             {completed && queryId && (
-              <FeedbackControls queryId={queryId} initialFeedback={feedback} />
+              <FeedbackControls
+                queryId={queryId}
+                initialFeedback={feedback}
+                onFeedbackChange={onFeedbackChange}
+              />
             )}
           </>
         )}
