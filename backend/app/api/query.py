@@ -210,7 +210,7 @@ def ask_question(
     )
     if cached is not None:
         latency_ms = int((time.perf_counter() - start_time) * 1000)
-        record_query(
+        cached_log = record_query(
             session=session,
             identity=identity,
             answer=_cached_to_answer(cached),
@@ -226,7 +226,12 @@ def ask_question(
             outcome="success",
             details={"cache_hit": True},
         )
-        return cached
+        # The cached body carries the id of the query that first produced it,
+        # which belongs to whoever asked first. Hand back this request's own
+        # log id so the caller's feedback lands on their own history row.
+        return cached.model_copy(
+            update={"id": str(cached_log.id) if cached_log else ""}
+        )
 
     # 3. Hybrid retrieval + generation (the expensive path).
     try:

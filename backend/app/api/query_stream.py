@@ -176,6 +176,7 @@ def stream_query(
         except RateLimitExceeded as exc:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_empty_answer(request.question),
@@ -208,6 +209,7 @@ def stream_query(
         if cached is not None:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_cached_to_answer(cached),
@@ -223,6 +225,8 @@ def stream_query(
                 outcome="success",
                 details={"cache_hit": True},
             )
+            # The row was written with the id the ``start`` event announced, so
+            # feedback for this answer reaches this caller's own history row.
             yield _sse_event(
                 "answer",
                 {
@@ -256,6 +260,7 @@ def stream_query(
         except QueryRejectedError:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_empty_answer(request.question),
@@ -269,6 +274,7 @@ def stream_query(
         except RetrievalFailedError:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_empty_answer(request.question),
@@ -284,6 +290,7 @@ def stream_query(
         except GenerationFailedError:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_empty_answer(request.question),
@@ -297,6 +304,7 @@ def stream_query(
         except QueryError:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_empty_answer(request.question),
@@ -312,6 +320,7 @@ def stream_query(
 
         latency_ms = int((time.perf_counter() - start_time) * 1000)
         log = record_query(
+            query_id=query_id,
             session=session,
             identity=identity,
             answer=answer,
@@ -346,7 +355,6 @@ def stream_query(
             details={"cache_hit": False},
         )
 
-        query_id = log.id if log else query_id
 
         yield _sse_event(
             "answer",
