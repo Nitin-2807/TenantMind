@@ -18,13 +18,14 @@ export function getDocumentAdminStatus(id: string): Promise<DocumentAdminStatus>
 
 /**
  * Upload one file. `allowedRoles` omitted means every role may view it; a list
- * is sent as the JSON array the backend's `allowed_roles` form field expects.
+ * is sent as one repeated `allowed_roles` form field per role, which is how
+ * the backend's list form field is read (a JSON string is rejected with 422).
  * The tenant is never sent: it comes from the access token.
  */
 export function uploadDocument(file: File, allowedRoles?: UserRole[]): Promise<Document> {
   const form = new FormData();
   form.append("file", file);
-  if (allowedRoles !== undefined) form.append("allowed_roles", JSON.stringify(allowedRoles));
+  for (const role of allowedRoles ?? []) form.append("allowed_roles", role);
   return request<Document>("/documents", { method: "POST", formData: form });
 }
 

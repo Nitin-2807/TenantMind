@@ -306,3 +306,43 @@ describe("admin/usage", () => {
     await waitFor(() => expect(screen.getByText("Total questions")).toBeInTheDocument());
   });
 });
+
+describe("admin/usage user names", () => {
+  it("shows users by email, not by id, and marks removed accounts", async () => {
+    seedSession({ id: "user-1", email: "admin@example.com", role: "admin" });
+    mockFetchByUrl((url) => {
+      if (url.startsWith("/api/v1/admin/usage")) {
+        return jsonResponse({
+          body: {
+            ...USAGE,
+            queries_by_user: [
+              { user_id: "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa", count: 2 },
+              { user_id: "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb", count: 9 },
+            ],
+          },
+        });
+      }
+      if (url.startsWith("/api/v1/users")) {
+        return jsonResponse({
+          body: {
+            items: [
+              {
+                id: "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                email: "busy@example.com",
+                role: "viewer",
+                is_active: true,
+                created_at: "2026-01-01T00:00:00Z",
+              },
+            ],
+          },
+        });
+      }
+      return jsonResponse({ status: 404 });
+    });
+    renderUsagePage();
+
+    expect(await screen.findByText("busy@example.com")).toBeInTheDocument();
+    expect(screen.getByText("Former user (11111111)")).toBeInTheDocument();
+    expect(screen.queryByText("22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb")).not.toBeInTheDocument();
+  });
+});

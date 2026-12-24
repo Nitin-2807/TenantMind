@@ -65,8 +65,16 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.core.config import Settings, get_settings
 from app.core.identity import AuthenticatedIdentity
 from app.core.security import TokenValidationError
-from app.rag.embeddings import EmbeddingProvider, build_embedding_provider
-from app.rag.generation import GenerationProvider, build_generation_provider
+from app.rag.embeddings import (
+    EmbeddingProvider,
+    EmbeddingProviderUnavailable,
+    build_embedding_provider,
+)
+from app.rag.generation import (
+    GenerationProvider,
+    GenerationProviderUnavailable,
+    build_generation_provider,
+)
 from app.storage.local import LocalFileStore
 from app.storage.qdrant import QdrantVectorStore
 from app.storage.qdrant import get_vector_store as build_cached_vector_store
@@ -192,6 +200,53 @@ def get_file_store(app_settings: AppSettings) -> LocalFileStore:
 FileStore = Annotated[LocalFileStore, Depends(get_file_store)]
 
 
+class _UnavailableEmbeddingProvider(EmbeddingProvider):
+    """Stands in for a provider that could not be built, failing only when used.
+
+    Raising from the dependency itself turned a missing API key into a bare ``500``:
+    FastAPI resolves dependencies before the route body runs, so the route's own
+    ``EmbeddingError`` -> ``503`` mapping never saw it. Deferring the failure to the
+    first ``embed_texts`` call lets the route report it as the ``503`` it documents,
+    and lets requests that never embed (a cache hit) still succeed.
+    """
+
+    def __init__(self, app_settings: Settings, error: EmbeddingProviderUnavailable) -> None:
+        self._dimensions = app_settings.embedding_dimension
+        self._model_name = app_settings.embedding_model
+        self._error = error
+
+    @property
+    def dimensions(self) -> int:
+        return self._dimensions
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        raise self._error
+
+
+class _UnavailableGenerationProvider(GenerationProvider):
+    """The generation counterpart of :class:`_UnavailableEmbeddingProvider`.
+
+    A question with no matching documents is answered without calling the model, so
+    it keeps working when no generation key is configured; only a request that
+    reaches ``generate`` fails, and it fails as the route's documented ``503``.
+    """
+
+    def __init__(self, app_settings: Settings, error: GenerationProviderUnavailable) -> None:
+        self._model_name = app_settings.llm_model
+        self._error = error
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    def generate(self, *, instructions: str, question: str, evidence: str) -> str:
+        raise self._error
+
+
 def get_embedding_provider(app_settings: AppSettings) -> EmbeddingProvider:
     """Build the embedding provider this request's retrieval will use.
 
@@ -202,12 +257,15 @@ def get_embedding_provider(app_settings: AppSettings) -> EmbeddingProvider:
     ``app.dependency_overrides[get_embedding_provider]`` does that; constructing the
     provider inside the handler or the service could not.
 
-    Raises:
-        EmbeddingProviderUnavailable: the configured provider has no credential. Surfaced
-            as a ``503`` by the route rather than as a ``500``, because it is a
-            deployment misconfiguration rather than a fault in the request.
+    A provider that cannot be built (no credential) is returned as a stand-in that
+    raises :class:`EmbeddingProviderUnavailable` when used, so the route surfaces it
+    as a ``503`` rather than a ``500``: it is a deployment misconfiguration, not a
+    fault in the request.
     """
-    return build_embedding_provider(app_settings)
+    try:
+        return build_embedding_provider(app_settings)
+    except EmbeddingProviderUnavailable as exc:
+        return _UnavailableEmbeddingProvider(app_settings, exc)
 
 
 def get_generation_provider(app_settings: AppSettings) -> GenerationProvider:
@@ -219,10 +277,14 @@ def get_generation_provider(app_settings: AppSettings) -> GenerationProvider:
     invoked, so this is a cheap object to build per request; it is not cached the way
     :func:`app.storage.qdrant.get_vector_store` is, and the difference is deliberate.
 
-    Raises:
-        GenerationProviderUnavailable: no API key is configured.
+    With no API key configured, a stand-in is returned that raises
+    :class:`GenerationProviderUnavailable` from ``generate``; see
+    :class:`_UnavailableGenerationProvider`.
     """
-    return build_generation_provider(app_settings)
+    try:
+        return build_generation_provider(app_settings)
+    except GenerationProviderUnavailable as exc:
+        return _UnavailableGenerationProvider(app_settings, exc)
 
 
 def get_vector_store(app_settings: AppSettings) -> QdrantVectorStore:

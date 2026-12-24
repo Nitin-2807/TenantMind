@@ -47,6 +47,7 @@ describeLive("TenantMind live backend E2E", () => {
 
   let adminUser: User;
   let uploaded: Document;
+  let restricted: Document;
   let queryId: string;
 
   beforeAll(async () => {
@@ -119,6 +120,17 @@ describeLive("TenantMind live backend E2E", () => {
       await sleep(2_000);
     }
     expect(uploaded.chunk_count).toBeGreaterThan(0);
+  });
+
+  it("uploads a document restricted to editors and administrators", async () => {
+    // allowed_roles travels as one form field per role; a JSON string is a 422.
+    restricted = await documentsApi.uploadDocument(
+      new File(["Board minutes: the budget is private.\n"], "board-minutes.txt", {
+        type: "text/plain",
+      }),
+      ["admin", "editor"],
+    );
+    expect(restricted.allowed_roles).toEqual(["admin", "editor"]);
   });
 
   it("the list endpoint reflects the document", async () => {
@@ -205,6 +217,7 @@ describeLive("TenantMind live backend E2E", () => {
 
     const docs = await documentsApi.listDocuments();
     expect(docs.items.some((d) => d.id === uploaded.id)).toBe(true);
+    expect(docs.items.some((d) => d.id === restricted.id)).toBe(false);
 
     await expect(adminApi.getUsage()).rejects.toBeInstanceOf(PermissionError);
   });

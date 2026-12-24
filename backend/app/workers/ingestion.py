@@ -164,9 +164,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings, settings
 from app.core.identity import AuthenticatedIdentity
+from app.core.redis import get_redis_client
 from app.db.engine import get_engine
 from app.db.session import build_session_factory, session_scope
 from app.models.document import Document, DocumentStatus
+from app.rag.cache import QueryCache
 from app.rag.embeddings import EmbeddingProvider, build_embedding_provider
 from app.services.documents import record_ingestion_outcome
 from app.services.ingestion import (
@@ -757,10 +759,29 @@ def ingest_document_task(self: Task, document_id: str) -> dict[str, object]:
     parsed = uuid.UUID(document_id)
     resources = build_ingestion_resources(settings)
     try:
-        return ingest_stored_document(parsed, resources)
+        result = ingest_stored_document(parsed, resources)
     except RETRYABLE_TASK_FAILURES as exc:
         if self.request.retries < MAX_RETRIES:
             raise self.retry(
                 exc=exc, countdown=_retry_backoff_seconds(self.request.retries)
             )
         return _record_retry_exhaustion(parsed, exc, resources)
+    if result.get("status") == DocumentStatus.READY.value:
+        _invalidate_query_cache(str(result["tenant_id"]))
+    return result
+
+
+def _invalidate_query_cache(tenant_id: str) -> None:
+    """Drop the tenant's cached answers once a new document is searchable.
+
+    A question asked before the upload finished is cached as "no matching
+    documents"; without this it kept that answer for the full cache lifetime.
+    Best-effort: the cache is fail-open everywhere else and is here too.
+    """
+    try:
+        client = get_redis_client(settings)
+        QueryCache(client=client, ttl_seconds=settings.query_cache_ttl_seconds).invalidate_tenant(
+            tenant_id
+        )
+    except Exception:  # fail-open, like every other cache call
+        logger.warning("could not clear the query cache for tenant %s", tenant_id, exc_info=True)

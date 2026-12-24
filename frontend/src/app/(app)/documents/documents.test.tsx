@@ -311,9 +311,9 @@ it("uploads a file, shows processing, and re-fetches until it is ready", async (
   const table = screen.getByRole("table", { name: "Documents" });
   expect(within(table).getByText("Processing")).toBeInTheDocument();
 
-  // Multipart contract: file part + allowed_roles as a JSON array.
+  // Multipart contract: file part + one allowed_roles field per role.
   const form = uploadBody as FormData;
-  expect(form.get("allowed_roles")).toBe(JSON.stringify(["editor"]));
+  expect(form.getAll("allowed_roles")).toEqual(["admin", "editor"]);
   expect((form.get("file") as File).name).toBe("notes.txt");
 
   // Status polling picks the list up again once processing finishes.

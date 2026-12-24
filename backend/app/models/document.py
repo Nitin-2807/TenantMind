@@ -65,6 +65,14 @@ class Document(TenantScopedMixin, Base):
     __table_args__ = (
         sa.CheckConstraint("chunk_count >= 0", name="chunk_count_non_negative"),
         sa.CheckConstraint("size_bytes > 0", name="size_bytes_positive"),
+        # PostgreSQL-only GIN index created by migration 0004. Declared here so
+        # ``alembic check`` sees the schema and the models agree; skipped on
+        # other dialects, where ``to_tsvector`` does not exist.
+        sa.Index(
+            "ix_documents_search_vector",
+            sa.text("to_tsvector('english', coalesce(search_vector, ''))"),
+            postgresql_using="gin",
+        ).ddl_if(dialect="postgresql"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -158,6 +166,12 @@ class DocumentChunk(Base):
     __table_args__ = (
         sa.CheckConstraint("chunk_index >= 0", name="chunk_index_non_negative"),
         sa.Index("ix_document_chunks_tenant_document", "tenant_id", "document_id"),
+        # PostgreSQL-only GIN index created by migration 0005; see Document.
+        sa.Index(
+            "ix_document_chunks_search_vector",
+            sa.text("to_tsvector('english', search_vector)"),
+            postgresql_using="gin",
+        ).ddl_if(dialect="postgresql"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
