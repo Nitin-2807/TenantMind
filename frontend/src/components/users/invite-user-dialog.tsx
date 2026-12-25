@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, PasswordInput } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toaster";
 import { usersApi } from "@/lib/api";
@@ -109,9 +109,8 @@ export function InviteUserDialog({ open, onClose, onInviteSuccess }: InviteUserD
           />
         </Field>
         <Field label="Password" htmlFor="invite-password" error={errors.password} hint="Must be at least 12 characters">
-          <Input
+          <PasswordInput
             id="invite-password"
-            type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Enter password"

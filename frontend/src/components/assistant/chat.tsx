@@ -1,12 +1,13 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { StopIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { useQueryStream } from "@/hooks/use-query-stream";
 import { Composer } from "./composer";
 import { MessageBubble } from "./message-bubble";
-import type { Citation, FeedbackValue } from "@/lib/types";
+import type { AnswerVerification, Citation, FeedbackValue } from "@/lib/types";
 
 interface Message {
   id: string;
@@ -15,6 +16,7 @@ interface Message {
   queryId?: string | null;
   grounded?: boolean | null;
   contextTruncated?: boolean | null;
+  verification?: AnswerVerification | null;
   citations?: Citation[];
   completed?: boolean;
   inFlight?: boolean;
@@ -23,14 +25,40 @@ interface Message {
   errorMessage?: string | null;
 }
 
+/** Starter questions shown before the first message; a click fills the composer. */
+const EXAMPLE_QUESTIONS = [
+  "Summarize the key points of our latest policy document.",
+  "What are the deadlines mentioned in our documents?",
+  "Who is responsible for approving expenses?",
+];
+
 export function Chat() {
   const [messages, setMessages] = useState<Message[]>([]);
   const { state, ask, abort } = useQueryStream();
   const composerRef = useRef<HTMLTextAreaElement>(null);
   // The assistant message currently mirroring the live stream state.
   const [activeAssistantId, setActiveAssistantId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{ text: string; nonce: number } | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  // Follow the conversation only while the reader is already at the bottom, so
+  // scrolling up to re-read an earlier answer is not yanked away mid-stream.
+  const stickToBottomRef = useRef(true);
+
+  const handleScroll = () => {
+    const element = scrollRef.current;
+    if (!element) return;
+    stickToBottomRef.current =
+      element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+  };
+
+  useEffect(() => {
+    if (!stickToBottomRef.current) return;
+    endRef.current?.scrollIntoView?.({ block: "end" });
+  }, [messages, state.answer, state.citations, state.completed, state.error]);
 
   const handleAsk = async (question: string) => {
+    stickToBottomRef.current = true;
     const userMessageId = `user-${Date.now()}`;
     const assistantMessageId = `assistant-${Date.now()}`;
     setActiveAssistantId(assistantMessageId);
@@ -74,6 +102,7 @@ export function Chat() {
           content: outcome.answer,
           grounded: outcome.grounded,
           contextTruncated: outcome.contextTruncated,
+          verification: outcome.verification,
           citations: outcome.citations,
           isError: !!outcome.error,
           errorMessage: outcome.error,
@@ -87,6 +116,12 @@ export function Chat() {
     setTimeout(() => {
       composerRef.current?.focus();
     }, 0);
+  };
+
+  const handleFeedbackChange = (messageId: string, feedback: FeedbackValue) => {
+    setMessages((prev) =>
+      prev.map((message) => (message.id === messageId ? { ...message, feedback } : message)),
+    );
   };
 
   const handleAbort = () => {
@@ -114,22 +149,35 @@ export function Chat() {
   const isInFlight = state.inFlight;
 
   return (
-    <div className="flex h-[calc(100vh-12rem)] flex-col rounded-lg border border-border bg-background">
-      <div className="flex-1 overflow-y-auto p-4">
-        <div className="flex flex-col gap-4">
-          {messages.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-center">
-              <div>
-                <h3 className="text-base font-semibold text-foreground">
-                  Ask a question
-                </h3>
-                <p className="mt-1 text-sm text-muted">
-                  Get answers from your documents
-                </p>
-              </div>
-            </div>
-          ) : (
-            messages.map((message) => {
+    <div className="flex h-[calc(100dvh-13rem)] min-h-[24rem] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto bg-background p-4 sm:p-6"
+      >
+        {messages.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center text-center">
+            <h3 className="text-base font-semibold text-foreground">Ask a question</h3>
+            <p className="mt-1 max-w-sm text-sm text-muted">
+              Get answers from your documents, with the sources they came from.
+            </p>
+            <ul className="mt-5 flex w-full max-w-md flex-col gap-2" aria-label="Example questions">
+              {EXAMPLE_QUESTIONS.map((example) => (
+                <li key={example}>
+                  <button
+                    type="button"
+                    onClick={() => setDraft({ text: example, nonce: Date.now() })}
+                    className="w-full rounded-lg border border-border bg-surface px-4 py-2.5 text-left text-sm text-foreground transition-colors hover:border-primary/50 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {example}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {messages.map((message) => {
               // The active assistant message mirrors the live stream state so
               // tokens and citations appear as they arrive (a post-hoc sync
               // would read a stale `state` closure instead).
@@ -142,6 +190,7 @@ export function Chat() {
                       content: state.answer,
                       grounded: state.grounded,
                       contextTruncated: state.contextTruncated,
+                      verification: state.verification,
                       citations: state.citations,
                       isError: !!state.error,
                       errorMessage: state.error,
@@ -154,6 +203,7 @@ export function Chat() {
                   content={message.content}
                   grounded={message.grounded}
                   contextTruncated={message.contextTruncated}
+                  verification={message.verification}
                   citations={message.citations}
                   queryId={message.queryId}
                   completed={message.completed}
@@ -161,24 +211,32 @@ export function Chat() {
                   feedback={message.feedback}
                   isError={message.isError}
                   errorMessage={message.errorMessage}
+                  onFeedbackChange={(value) => handleFeedbackChange(message.id, value)}
                   {...live}
                 />
               );
-            })
-          )}
-        </div>
+            })}
+            <div ref={endRef} />
+          </div>
+        )}
       </div>
       {isInFlight && (
-        <div className="border-t border-border px-4 py-2">
-          <Button variant="ghost" size="sm" onClick={handleAbort}>
+        <div className="flex items-center justify-between gap-3 border-t border-border bg-surface px-4 py-2">
+          <span className="text-xs text-muted" aria-hidden="true">
+            Working on your answer…
+          </span>
+          <Button variant="outline" size="sm" onClick={handleAbort}>
+            <StopIcon className="h-3.5 w-3.5" />
             Stop
           </Button>
         </div>
       )}
       <Composer
+        ref={composerRef}
         onSubmit={handleAsk}
         disabled={isInFlight}
         loading={isInFlight}
+        draft={draft}
       />
     </div>
   );

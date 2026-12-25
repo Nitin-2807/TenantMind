@@ -55,7 +55,7 @@ from collections.abc import Callable
 
 from fastapi import HTTPException, status
 
-from app.api.deps import CurrentIdentity
+from app.api.deps import LiveIdentity
 from app.core.identity import AuthenticatedIdentity
 from app.models.user import UserRole
 
@@ -99,7 +99,7 @@ def require_role(*allowed: UserRole) -> RoleChecker:
     """
     permitted = frozenset(allowed)
 
-    def _enforce(identity: CurrentIdentity) -> AuthenticatedIdentity:
+    def _enforce(identity: LiveIdentity) -> AuthenticatedIdentity:
         # `not in` rather than `==` against a list, so the check is a single
         # set lookup and an unrecognised role object is false rather than an
         # equality that happens to succeed.

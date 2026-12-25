@@ -26,6 +26,7 @@ from tests.redis import FakeRedis
 
 def _response(question: str = "What is the limit?", answer: str = "42") -> QueryResponse:
     return QueryResponse(
+        id=str(uuid.uuid4()),
         question=question,
         answer=answer,
         citations=[

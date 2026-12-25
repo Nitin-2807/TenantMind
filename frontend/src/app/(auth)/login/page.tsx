@@ -9,7 +9,7 @@ import { AuthNotice } from "@/components/auth/auth-notice";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, PasswordInput } from "@/components/ui/input";
 import { useAuth } from "@/lib/auth/auth-provider";
 import { consumeSessionExpiredFlag } from "@/lib/auth/tokens";
 import {
@@ -132,10 +132,9 @@ export default function LoginPage() {
             />
           </Field>
           <Field label="Password" htmlFor="login-password" error={errors.password}>
-            <Input
+            <PasswordInput
               id="login-password"
               name="password"
-              type="password"
               value={password}
               onChange={(event) => updatePassword(event.target.value)}
               autoComplete="current-password"

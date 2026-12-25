@@ -50,7 +50,8 @@ from sqlalchemy.orm import Session
 from app.core.identity import AuthenticatedIdentity
 from app.models import Document, DocumentStatus, UserRole
 from app.rag.embeddings import EmbeddingError
-from app.rag.generation import GenerationError
+from app.rag.generation import GenerationError, GenerationProvider
+from app.rag.verification import UNVERIFIED_ANSWER, AnswerVerifier, Verdict
 from app.services.query import (
     NO_CONTEXT_ANSWER,
     GenerationFailedError,
@@ -1383,6 +1384,7 @@ class TestTheInjectionBoundary:
             "citations",
             "grounded",
             "context_truncated",
+            "verification",
         }
         assert result.answer == "A grounded answer.", (
             "the provider's answer was not used verbatim, which is what a successful "
@@ -1456,3 +1458,58 @@ class TestNothingSensitiveIsLogged:
         assert FAKE_MODEL_NAME in message
         assert str(world.tenant_a) in message
         assert str(world.user_a) in message
+
+
+class TestVerificationInTheQueryService:
+    """Uses the query-service test world: real retrieval code, fake providers."""
+
+    @pytest.fixture
+    def grounded_world(self, world: Any) -> Any:
+        document = world.make_document()
+        world.store.points = [world.chunk(document)]
+        return world
+
+    def test_a_supported_answer_is_marked_supported(self, grounded_world: Any) -> None:
+        result = grounded_world.answer(verifier=AnswerVerifier(_Checker("SUPPORTED")))
+
+        assert result.verification is Verdict.SUPPORTED
+        assert result.answer == "A grounded answer."
+
+    def test_flag_mode_keeps_an_unsupported_answer_and_says_so(
+        self, grounded_world: Any
+    ) -> None:
+        result = grounded_world.answer(
+            verifier=AnswerVerifier(_Checker("UNSUPPORTED"))
+        )
+
+        assert result.verification is Verdict.UNSUPPORTED
+        assert result.answer == "A grounded answer."
+
+    def test_block_mode_replaces_an_unsupported_answer(self, grounded_world: Any) -> None:
+        grounded_world.settings = grounded_world.settings.model_copy(
+            update={"answer_verification_mode": "block"}
+        )
+        result = grounded_world.answer(
+            verifier=AnswerVerifier(_Checker("UNSUPPORTED"))
+        )
+
+        assert result.verification is Verdict.UNSUPPORTED
+        assert result.answer == UNVERIFIED_ANSWER
+        assert result.citations, "the sources stay, so the user can check them"
+
+    def test_no_verifier_means_not_checked(self, grounded_world: Any) -> None:
+        assert grounded_world.answer().verification is Verdict.NOT_CHECKED
+
+
+class _Checker(GenerationProvider):
+    """A verifier model that always gives the same reply."""
+
+    def __init__(self, reply: str) -> None:
+        self._reply = reply
+
+    @property
+    def model_name(self) -> str:
+        return "checker"
+
+    def generate(self, *, instructions: str, question: str, evidence: str) -> str:
+        return self._reply

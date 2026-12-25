@@ -7,8 +7,10 @@
  *
  * "Visible to" maps to the backend's `allowed_roles` form field: `Everyone`
  * omits the field entirely (null = every authenticated user in the tenant),
- * a specific role sends a JSON array like `["editor"]` — the API client
- * serializes it.
+ * a restriction sends one `allowed_roles` form field per role, which is how
+ * FastAPI reads a list form field. The backend applies `allowed_roles` to
+ * administrators too, so each restricted option keeps administrators in the
+ * list: an uploader should never lose sight of a document they just added.
  */
 
 import { useId, useState, type FormEvent } from "react";
@@ -32,9 +34,8 @@ interface VisibilityOption {
 
 const VISIBILITY_OPTIONS: VisibilityOption[] = [
   { value: "everyone", label: "Everyone", roles: null },
-  { value: "admin", label: "Administrators", roles: ["admin"] },
-  { value: "editor", label: "Editors", roles: ["editor"] },
-  { value: "viewer", label: "Viewers", roles: ["viewer"] },
+  { value: "editor", label: "Editors and administrators", roles: ["admin", "editor"] },
+  { value: "admin", label: "Administrators only", roles: ["admin"] },
 ];
 
 const ACCEPT = VALIDATION.allowedUploadExtensions.join(",");

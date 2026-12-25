@@ -61,12 +61,25 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.identity import AuthenticatedIdentity
 from app.core.security import TokenValidationError
-from app.rag.embeddings import EmbeddingProvider, build_embedding_provider
-from app.rag.generation import GenerationProvider, build_generation_provider
+from app.db.session import DbSession
+from app.models.user import User
+from app.rag.embeddings import (
+    EmbeddingProvider,
+    EmbeddingProviderUnavailable,
+    build_embedding_provider,
+)
+from app.rag.generation import (
+    GeminiGenerationProvider,
+    GenerationProvider,
+    GenerationProviderUnavailable,
+    build_generation_provider,
+)
+from app.rag.verification import AnswerVerifier
 from app.storage.local import LocalFileStore
 from app.storage.qdrant import QdrantVectorStore
 from app.storage.qdrant import get_vector_store as build_cached_vector_store
@@ -145,11 +158,54 @@ def get_current_identity(
         raise unauthorized from exc
 
 
+def get_live_identity(
+    identity: Annotated[AuthenticatedIdentity, Depends(get_current_identity)],
+    session: Session = DbSession,
+) -> AuthenticatedIdentity:
+    """The token's identity, confirmed against the user's current row.
+
+    The token proves who the caller *was* when it was issued. Before this check,
+    a removed or deactivated user, or one whose role had just been lowered, kept
+    their old access until the token expired (up to 15 minutes). This costs one
+    primary-key lookup per request.
+
+    The role is still the token's. A token whose role no longer matches the user
+    is refused rather than silently upgraded or downgraded; the client's refresh
+    then issues one with the current role (a role change also revokes refresh
+    tokens, so in practice the user signs in again). Every role-guarded route
+    reaches this through :func:`app.api.rbac.require_role`.
+
+    Raises:
+        fastapi.HTTPException: the same ``401`` as any other authentication failure.
+    """
+    user = session.get(User, identity.user_id)
+    if user is None or user.tenant_id != identity.tenant_id:
+        reason: str | None = "the user no longer exists in this tenant"
+    elif not user.is_active:
+        reason = "the user is deactivated"
+    elif user.role != identity.role:
+        reason = "the user's role has changed since the token was issued"
+    else:
+        reason = None
+    if reason is not None:
+        _logger.warning("access token rejected: %s", reason)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=UNAUTHORIZED_DETAIL,
+            headers={"WWW-Authenticate": WWW_AUTHENTICATE_VALUE},
+        )
+    return identity
+
+
 #: The annotated form to use as a route parameter type. Declared here rather
 #: than repeated per route so that every protected endpoint depends on the same
 #: function object, which is what makes
 #: ``app.dependency_overrides[get_current_identity]`` work in tests.
 CurrentIdentity = Annotated[AuthenticatedIdentity, Depends(get_current_identity)]
+
+#: :data:`CurrentIdentity`, additionally confirmed against the user's current row
+#: (exists, active, same role). What :func:`app.api.rbac.require_role` uses.
+LiveIdentity = Annotated[AuthenticatedIdentity, Depends(get_live_identity)]
 
 #: The annotated form for a route that needs the application settings but does
 #: not need an identity — the unauthenticated endpoints.
@@ -192,6 +248,53 @@ def get_file_store(app_settings: AppSettings) -> LocalFileStore:
 FileStore = Annotated[LocalFileStore, Depends(get_file_store)]
 
 
+class _UnavailableEmbeddingProvider(EmbeddingProvider):
+    """Stands in for a provider that could not be built, failing only when used.
+
+    Raising from the dependency itself turned a missing API key into a bare ``500``:
+    FastAPI resolves dependencies before the route body runs, so the route's own
+    ``EmbeddingError`` -> ``503`` mapping never saw it. Deferring the failure to the
+    first ``embed_texts`` call lets the route report it as the ``503`` it documents,
+    and lets requests that never embed (a cache hit) still succeed.
+    """
+
+    def __init__(self, app_settings: Settings, error: EmbeddingProviderUnavailable) -> None:
+        self._dimensions = app_settings.embedding_dimension
+        self._model_name = app_settings.embedding_model
+        self._error = error
+
+    @property
+    def dimensions(self) -> int:
+        return self._dimensions
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        raise self._error
+
+
+class _UnavailableGenerationProvider(GenerationProvider):
+    """The generation counterpart of :class:`_UnavailableEmbeddingProvider`.
+
+    A question with no matching documents is answered without calling the model, so
+    it keeps working when no generation key is configured; only a request that
+    reaches ``generate`` fails, and it fails as the route's documented ``503``.
+    """
+
+    def __init__(self, app_settings: Settings, error: GenerationProviderUnavailable) -> None:
+        self._model_name = app_settings.llm_model
+        self._error = error
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    def generate(self, *, instructions: str, question: str, evidence: str) -> str:
+        raise self._error
+
+
 def get_embedding_provider(app_settings: AppSettings) -> EmbeddingProvider:
     """Build the embedding provider this request's retrieval will use.
 
@@ -202,12 +305,15 @@ def get_embedding_provider(app_settings: AppSettings) -> EmbeddingProvider:
     ``app.dependency_overrides[get_embedding_provider]`` does that; constructing the
     provider inside the handler or the service could not.
 
-    Raises:
-        EmbeddingProviderUnavailable: the configured provider has no credential. Surfaced
-            as a ``503`` by the route rather than as a ``500``, because it is a
-            deployment misconfiguration rather than a fault in the request.
+    A provider that cannot be built (no credential) is returned as a stand-in that
+    raises :class:`EmbeddingProviderUnavailable` when used, so the route surfaces it
+    as a ``503`` rather than a ``500``: it is a deployment misconfiguration, not a
+    fault in the request.
     """
-    return build_embedding_provider(app_settings)
+    try:
+        return build_embedding_provider(app_settings)
+    except EmbeddingProviderUnavailable as exc:
+        return _UnavailableEmbeddingProvider(app_settings, exc)
 
 
 def get_generation_provider(app_settings: AppSettings) -> GenerationProvider:
@@ -219,10 +325,14 @@ def get_generation_provider(app_settings: AppSettings) -> GenerationProvider:
     invoked, so this is a cheap object to build per request; it is not cached the way
     :func:`app.storage.qdrant.get_vector_store` is, and the difference is deliberate.
 
-    Raises:
-        GenerationProviderUnavailable: no API key is configured.
+    With no API key configured, a stand-in is returned that raises
+    :class:`GenerationProviderUnavailable` from ``generate``; see
+    :class:`_UnavailableGenerationProvider`.
     """
-    return build_generation_provider(app_settings)
+    try:
+        return build_generation_provider(app_settings)
+    except GenerationProviderUnavailable as exc:
+        return _UnavailableGenerationProvider(app_settings, exc)
 
 
 def get_vector_store(app_settings: AppSettings) -> QdrantVectorStore:
@@ -265,4 +375,32 @@ def get_vector_store(app_settings: AppSettings) -> QdrantVectorStore:
 #: ``dependency_overrides``.
 EmbeddingProviderDep = Annotated[EmbeddingProvider, Depends(get_embedding_provider)]
 GenerationProviderDep = Annotated[GenerationProvider, Depends(get_generation_provider)]
+
+
+def get_answer_verifier(app_settings: AppSettings) -> AnswerVerifier | None:
+    """The second model that checks answers, or ``None`` when verification is off.
+
+    Off when ``answer_verification_enabled`` is false or no Gemini key is set (the
+    main model would fail too, with its own ``503``). One attempt, no fallback: a
+    checker that cannot answer quickly returns ``not_checked`` and the answer is
+    kept, so verification can never turn an answer into an error.
+    """
+    key = app_settings.gemini_api_key
+    if (
+        not app_settings.answer_verification_enabled
+        or key is None
+        or not key.get_secret_value().strip()
+    ):
+        return None
+    return AnswerVerifier(
+        GeminiGenerationProvider(
+            app_settings.model_copy(
+                update={"llm_model": app_settings.answer_verification_model}
+            )
+        )
+    )
+
+
+#: The annotated form for a route that verifies answers.
+AnswerVerifierDep = Annotated[AnswerVerifier | None, Depends(get_answer_verifier)]
 VectorStore = Annotated[QdrantVectorStore, Depends(get_vector_store)]

@@ -1,6 +1,6 @@
 "use client";
 
-import type { Citation, FeedbackValue } from "@/lib/types";
+import type { AnswerVerification, Citation, FeedbackValue } from "@/lib/types";
 import { CitationsPanel } from "./citations-panel";
 import { FeedbackControls } from "./feedback-controls";
 import { Spinner } from "@/components/ui/spinner";
@@ -10,6 +10,7 @@ interface MessageBubbleProps {
   content: string;
   grounded?: boolean | null;
   contextTruncated?: boolean | null;
+  verification?: AnswerVerification | null;
   citations?: Citation[];
   queryId?: string | null;
   completed?: boolean;
@@ -17,6 +18,7 @@ interface MessageBubbleProps {
   feedback?: FeedbackValue | null;
   isError?: boolean;
   errorMessage?: string | null;
+  onFeedbackChange?: (feedback: FeedbackValue) => void;
 }
 
 export function MessageBubble({
@@ -24,6 +26,7 @@ export function MessageBubble({
   content,
   grounded,
   contextTruncated,
+  verification = null,
   citations = [],
   queryId,
   completed = false,
@@ -31,11 +34,13 @@ export function MessageBubble({
   feedback = null,
   isError = false,
   errorMessage = null,
+  onFeedbackChange,
 }: MessageBubbleProps) {
   if (role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[80%] rounded-lg bg-primary px-4 py-2 text-primary-foreground">
+        <div className="max-w-[90%] rounded-2xl rounded-br-md bg-primary px-4 py-2 text-primary-foreground sm:max-w-[80%]">
+          <span className="sr-only">You asked: </span>
           <p className="whitespace-pre-wrap text-sm">{content}</p>
         </div>
       </div>
@@ -44,10 +49,12 @@ export function MessageBubble({
 
   // Assistant message
   return (
-    <div className="flex justify-start" aria-live="polite">
-      <div className="max-w-[80%] rounded-lg border border-border bg-surface px-4 py-2">
+    <div className="flex justify-start">
+      <div className="w-full max-w-[95%] rounded-2xl rounded-bl-md border border-border bg-surface px-4 py-3 shadow-sm sm:max-w-[85%]">
         {isError ? (
-          <p className="text-sm text-danger">{errorMessage || "Something went wrong"}</p>
+          <p role="alert" className="text-sm text-danger">
+            {errorMessage || "Something went wrong. Please try again."}
+          </p>
         ) : inFlight && content === "" ? (
           <div className="flex items-center gap-2">
             <Spinner size="sm" />
@@ -66,10 +73,26 @@ export function MessageBubble({
                 Context was truncated — the answer may be incomplete.
               </div>
             )}
+            {verification === "unsupported" && (
+              <div
+                role="note"
+                className="mb-2 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning"
+              >
+                A second check couldn&apos;t confirm this answer from the cited sources.
+                Please check them before relying on it.
+              </div>
+            )}
             <p className="whitespace-pre-wrap text-sm text-foreground">{content}</p>
+            {verification === "supported" && (
+              <p className="mt-1 text-xs text-muted">Checked against the cited sources.</p>
+            )}
             <CitationsPanel citations={citations} />
             {completed && queryId && (
-              <FeedbackControls queryId={queryId} initialFeedback={feedback} />
+              <FeedbackControls
+                queryId={queryId}
+                initialFeedback={feedback}
+                onFeedbackChange={onFeedbackChange}
+              />
             )}
           </>
         )}

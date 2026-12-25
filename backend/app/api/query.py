@@ -58,6 +58,7 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
+    AnswerVerifierDep,
     AppSettings,
     EmbeddingProviderDep,
     GenerationProviderDep,
@@ -102,6 +103,23 @@ RETRIEVAL_UNAVAILABLE_DETAIL = "The knowledge base is temporarily unavailable"
 GENERATION_UNAVAILABLE_DETAIL = "An answer could not be generated right now"
 
 
+def _keep_failure_records(session: Session) -> None:
+    """Commit the query-log and audit rows written for a request that is about to fail.
+
+    The request-scoped session rolls back whenever the handler raises, and every
+    failure here leaves by raising an ``HTTPException``. Without this commit the
+    ``error`` row in ``query_logs`` and the ``query.rate_limited`` audit row were
+    flushed and then silently rolled back, so failed and rate-limited questions never
+    reached history, usage analytics or the audit trail. Best-effort, like the
+    writes themselves: a failed commit is logged and must not replace the real error.
+    """
+    try:
+        session.commit()
+    except Exception:  # fail-open boundary, as in record_query
+        logger.warning("could not persist the records of a failed query", exc_info=True)
+        session.rollback()
+
+
 def _unavailable(detail: str, stage: str, exc: Exception) -> HTTPException:
     """Build the ``503`` for a failed dependency, from a logged reason.
 
@@ -128,6 +146,7 @@ def ask_question(
     store: VectorStore,
     embedding_provider: EmbeddingProviderDep,
     generation_provider: GenerationProviderDep,
+    verifier: AnswerVerifierDep,
     app_settings: AppSettings,
     redis_client: RedisClient,
     session: Session = DbSession,
@@ -191,6 +210,7 @@ def ask_question(
             resource_type="query",
             outcome="denied",
         )
+        _keep_failure_records(session)
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many requests",
@@ -210,7 +230,7 @@ def ask_question(
     )
     if cached is not None:
         latency_ms = int((time.perf_counter() - start_time) * 1000)
-        record_query(
+        cached_log = record_query(
             session=session,
             identity=identity,
             answer=_cached_to_answer(cached),
@@ -226,7 +246,12 @@ def ask_question(
             outcome="success",
             details={"cache_hit": True},
         )
-        return cached
+        # The cached body carries the id of the query that first produced it,
+        # which belongs to whoever asked first. Hand back this request's own
+        # log id so the caller's feedback lands on their own history row.
+        return cached.model_copy(
+            update={"id": str(cached_log.id) if cached_log else ""}
+        )
 
     # 3. Hybrid retrieval + generation (the expensive path).
     try:
@@ -238,6 +263,7 @@ def ask_question(
             generation_provider=generation_provider,
             settings=app_settings,
             question=request.question,
+            verifier=verifier,
         )
     except QueryRejectedError as exc:
         # The only failure here that is the caller's own doing, so it is the only one
@@ -254,6 +280,7 @@ def ask_question(
             status="error",
             error_kind="rejected",
         )
+        _keep_failure_records(session)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="The question was rejected",
@@ -269,6 +296,7 @@ def ask_question(
             status="error",
             error_kind="retrieval",
         )
+        _keep_failure_records(session)
         raise _unavailable(RETRIEVAL_UNAVAILABLE_DETAIL, "retrieval", exc) from exc
     except GenerationFailedError as exc:
         latency_ms = int((time.perf_counter() - start_time) * 1000)
@@ -281,6 +309,7 @@ def ask_question(
             status="error",
             error_kind="generation",
         )
+        _keep_failure_records(session)
         raise _unavailable(GENERATION_UNAVAILABLE_DETAIL, "generation", exc) from exc
     except QueryError as exc:
         # Unreachable while the four subclasses above are exhaustive, and kept so that a
@@ -297,6 +326,7 @@ def ask_question(
             status="error",
             error_kind="retrieval",
         )
+        _keep_failure_records(session)
         raise _unavailable(RETRIEVAL_UNAVAILABLE_DETAIL, "query", exc) from exc
 
     latency_ms = int((time.perf_counter() - start_time) * 1000)
@@ -319,6 +349,7 @@ def ask_question(
         citations=citations_of(answer.citations),
         grounded=answer.grounded,
         context_truncated=answer.context_truncated,
+        verification=answer.verification,
     )
 
     cache.set(

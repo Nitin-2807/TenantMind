@@ -2,9 +2,10 @@
 
 The two properties that matter for the audit/security story:
 
-* **tenant scoping** — ``list_history`` only ever returns the caller's tenant's
-  rows, and ``add_feedback`` refuses to touch a row that belongs to another
-  tenant (it reports "not found", never "this is someone else's query");
+* **tenant and user scoping** — ``list_history`` only ever returns the caller's
+  own rows in the caller's tenant, and ``add_feedback`` refuses to touch a row
+  that belongs to another tenant or another user (it reports "not found", never
+  "this is someone else's query");
 * **tenant_id never accepted from the caller** — the service reads it from the
   identity, which is the only tenant-shaped input any function here takes.
 """
@@ -183,6 +184,25 @@ class TestListHistory:
         assert [row.question for row in history] == ["A-two", "A-one"]
         assert all(row.tenant_id == tenant_a.id for row in history)
 
+    def test_returns_only_the_callers_own_queries(
+        self, model_session, make_committed_account
+    ) -> None:
+        """A colleague in the same tenant never sees another user's questions.
+
+        An answer can be grounded in a document the colleague's role may not view,
+        so tenant scoping alone would leak that document's content.
+        """
+        tenant, user = make_committed_account(slug="acme", email="u@example.com")
+        record_query(model_session, _identity(tenant.id, user.id), _answer("mine"))
+
+        colleague = _identity(tenant.id, uuid.uuid4())
+
+        assert list_history(model_session, colleague) == []
+        assert [
+            row.question
+            for row in list_history(model_session, _identity(tenant.id, user.id))
+        ] == ["mine"]
+
     def test_most_recent_first(self, model_session, make_committed_account) -> None:
         tenant, user = make_committed_account(slug="acme", email="u@example.com")
         now = datetime.now(timezone.utc)
@@ -265,3 +285,16 @@ class TestAddFeedback:
         untouched = model_session.get(QueryLog, log.id)
         assert untouched is not None
         assert untouched.feedback is None
+
+    def test_a_colleagues_query_is_not_found(
+        self, model_session, make_committed_account
+    ) -> None:
+        """Same tenant, different user: rating someone else's answer is refused."""
+        tenant, user = make_committed_account(slug="acme", email="u@example.com")
+        log = record_query(model_session, _identity(tenant.id, user.id), _answer())
+        assert log is not None
+
+        with pytest.raises(QueryNotFoundError):
+            add_feedback(model_session, _identity(tenant.id, uuid.uuid4()), log.id, "up")
+
+        assert log.feedback is None

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import Link from "next/link";
 
 import { Badge } from "@/components/ui/badge";
@@ -13,11 +13,28 @@ interface HistoryItemProps {
   item: HistoryItemType;
 }
 
+/** Plain-language reason for a failed query, from the backend's `error_kind`. */
+function errorReason(kind: string | null): string {
+  switch (kind) {
+    case "rate_limited":
+      return "Not answered: too many questions at once. Try again shortly.";
+    case "rejected":
+      return "Not answered: the question could not be processed.";
+    case "retrieval":
+      return "Not answered: the knowledge base was unavailable.";
+    case "generation":
+      return "Not answered: the answer could not be generated.";
+    default:
+      return "Not answered.";
+  }
+}
+
 export function HistoryItem({ item }: HistoryItemProps) {
   const [expanded, setExpanded] = useState(false);
   const [feedback, setFeedback] = useState(item.feedback);
 
   const isError = item.status === "error";
+  const detailsId = useId();
 
   return (
     <div className="rounded-lg border border-border bg-surface">
@@ -33,13 +50,13 @@ export function HistoryItem({ item }: HistoryItemProps) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {isError ? (
-              <Badge tone="danger">error</Badge>
+              <Badge tone="danger">Failed</Badge>
             ) : (
               <Badge tone={item.grounded ? "success" : "warning"}>
-                {item.grounded ? "success" : "ungrounded"}
+                {item.grounded ? "Answered" : "No matching documents"}
               </Badge>
             )}
-            {item.cache_hit && <Badge tone="brand">cached</Badge>}
+            {item.cache_hit && <Badge tone="brand">Cached</Badge>}
             {item.latency_ms !== null && (
               <span className="text-xs text-muted">
                 {formatLatency(item.latency_ms)}
@@ -47,6 +64,10 @@ export function HistoryItem({ item }: HistoryItemProps) {
             )}
           </div>
         </div>
+
+        {isError && (
+          <p className="mt-2 text-xs text-danger">{errorReason(item.error_kind)}</p>
+        )}
 
         {feedback && (
           <div className="mt-2 text-xs text-muted">
@@ -59,17 +80,19 @@ export function HistoryItem({ item }: HistoryItemProps) {
             variant="ghost"
             size="sm"
             onClick={() => setExpanded(!expanded)}
+            aria-expanded={expanded}
+            aria-controls={detailsId}
           >
             {expanded ? "Hide details" : "View details"}
           </Button>
         </div>
 
         {expanded && (
-          <div className="mt-4 space-y-4">
+          <div id={detailsId} className="mt-4 space-y-4 border-t border-border pt-4">
             <div>
               <h4 className="text-xs font-medium text-muted">Answer</h4>
               <p className="mt-1 whitespace-pre-wrap text-sm text-foreground">
-                {item.answer}
+                {item.answer || (isError ? "No answer was produced." : "—")}
               </p>
             </div>
 

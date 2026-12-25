@@ -1264,6 +1264,79 @@ class TestDeletion:
         assert stored_files(tenant.id) == []
         assert documents_in(model_session, tenant.id) == []
 
+    def test_it_removes_the_vectors_and_the_cached_answers(
+        self,
+        api_app: Any,
+        api_client: TestClient,
+        acme: tuple[Tenant, User, str],
+    ) -> None:
+        """A deleted document's chunks leave Qdrant and the tenant's answer cache.
+
+        Retrieval re-checks PostgreSQL, so orphaned vectors never leaked, but they
+        kept taking top-k slots and being thrown away, and a cached answer could
+        keep citing the document until it expired.
+        """
+        from app.api.deps import get_vector_store
+        from app.core.redis import get_redis_client
+        from tests.redis import FakeRedis
+
+        class _Store:
+            def __init__(self) -> None:
+                self.deleted: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+            def delete_document_points(
+                self, tenant_id: uuid.UUID, document_id: uuid.UUID
+            ) -> int:
+                self.deleted.append((tenant_id, document_id))
+                return 3
+
+        tenant, _, token = acme
+        store = _Store()
+        redis = FakeRedis()
+        api_app.dependency_overrides[get_vector_store] = lambda: store
+        api_app.dependency_overrides[get_redis_client] = lambda: redis
+        mine = f"tenant:{tenant.id}:query:abc"
+        theirs = f"tenant:{uuid.uuid4()}:query:abc"
+        redis.setex(mine, 300, "{}")
+        redis.setex(theirs, 300, "{}")
+        created = upload(api_client, token).json()
+
+        response = api_client.delete(
+            f"{DOCUMENTS}/{created['id']}", headers=credentials(token)
+        )
+
+        assert response.status_code == 204
+        assert store.deleted == [(tenant.id, uuid.UUID(created["id"]))]
+        assert redis.get(mine) is None
+        assert redis.get(theirs) == "{}"
+
+    def test_a_vector_store_failure_does_not_fail_the_delete(
+        self,
+        api_app: Any,
+        api_client: TestClient,
+        model_session: Session,
+        acme: tuple[Tenant, User, str],
+    ) -> None:
+        from app.api.deps import get_vector_store
+        from app.core.redis import get_redis_client
+        from tests.redis import FakeRedis
+
+        class _BrokenStore:
+            def delete_document_points(self, *_: Any) -> int:
+                raise RuntimeError("qdrant is down")
+
+        tenant, _, token = acme
+        api_app.dependency_overrides[get_vector_store] = _BrokenStore
+        api_app.dependency_overrides[get_redis_client] = FakeRedis
+        created = upload(api_client, token).json()
+
+        response = api_client.delete(
+            f"{DOCUMENTS}/{created['id']}", headers=credentials(token)
+        )
+
+        assert response.status_code == 204
+        assert documents_in(model_session, tenant.id) == []
+
     def test_it_succeeds_even_if_the_file_is_already_gone(
         self,
         api_client: TestClient,

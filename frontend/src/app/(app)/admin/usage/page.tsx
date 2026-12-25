@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { RequireRole } from "@/lib/auth/route-guard";
-import { adminApi } from "@/lib/api";
+import { adminApi, usersApi } from "@/lib/api";
 import type { UsageSummary } from "@/lib/types";
 import { ApiError } from "@/lib/errors";
 import { formatLatency, formatPercent } from "@/lib/format";
@@ -27,6 +27,29 @@ function friendlyMessage(error: unknown): string {
 
 function UsageContent() {
   const [state, setState] = useState<LoadState>({ status: "loading" });
+  const [userEmails, setUserEmails] = useState<Record<string, string> | undefined>();
+
+  // The usage breakdown names users by id only; resolve them to emails from the
+  // users list so the table is readable. Best-effort: on failure the breakdown
+  // falls back to short ids.
+  const needsUserNames =
+    state.status === "ready" && state.usage.queries_by_user.some((entry) => entry.user_id);
+  useEffect(() => {
+    if (!needsUserNames) return;
+    let cancelled = false;
+    usersApi
+      .listUsers()
+      .then((list) => {
+        if (cancelled) return;
+        setUserEmails(Object.fromEntries(list.items.map((user) => [user.id, user.email])));
+      })
+      .catch(() => {
+        // Leave the ids in place.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsUserNames]);
 
   const fetchUsage = useCallback(async () => {
     try {
@@ -98,8 +121,11 @@ function UsageContent() {
   };
 
   return (
-    <div className="container mx-auto max-w-6xl space-y-6 px-4 py-6">
-      <PageHeader title="Usage" description="Usage statistics" />
+    <div className="mx-auto w-full max-w-6xl space-y-6">
+      <PageHeader
+        title="Usage"
+        description="How your team is using the assistant: questions asked, answers, speed and feedback."
+      />
 
       {state.status === "loading" && (
         <div className="flex items-center justify-center py-12">
@@ -115,6 +141,7 @@ function UsageContent() {
           <UsageBreakdown
             queriesByDay={state.usage.queries_by_day}
             queriesByUser={state.usage.queries_by_user}
+            userEmails={userEmails}
           />
         </>
       )}

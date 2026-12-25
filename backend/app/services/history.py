@@ -62,6 +62,7 @@ def record_query(
     latency_ms: int | None = None,
     status: str = "success",
     error_kind: str | None = None,
+    query_id: uuid.UUID | None = None,
 ) -> QueryLog | None:
     """Persist a query log entry.
 
@@ -73,6 +74,9 @@ def record_query(
         latency_ms: end-to-end latency in milliseconds.
         status: ``success`` or ``error``.
         error_kind: if ``status == "error"``, one of ``rejected``, ``retrieval``, ``generation``, ``rate_limited``.
+        query_id: the id to give the row. The streaming endpoint announces its
+            query id in the ``start`` event, before the row exists, and passes it
+            here so every event names the same id feedback will be sent to.
 
     Returns:
         The created :class:`QueryLog` row (with generated ``id`` and ``created_at``),
@@ -80,6 +84,7 @@ def record_query(
         because history could not be persisted).
     """
     log = QueryLog(
+        id=query_id if query_id is not None else uuid.uuid4(),
         tenant_id=identity.tenant_id,
         user_id=identity.user_id,
         question=answer.question,
@@ -114,11 +119,18 @@ def list_history(
 ) -> list[QueryLog]:
     """Return the caller's query history, most recent first.
 
-    Scoped to the caller's tenant via ``identity.tenant_id``.
+    Scoped to the caller's tenant **and** to the caller themself. A history row
+    holds the full answer text, and that answer may have been grounded in a
+    document whose ``allowed_roles`` the caller does not hold; returning every
+    row in the tenant would hand a viewer the content of an admin-only document
+    through someone else's question.
     """
     stmt = (
         select(QueryLog)
-        .where(QueryLog.tenant_id == identity.tenant_id)
+        .where(
+            QueryLog.tenant_id == identity.tenant_id,
+            QueryLog.user_id == identity.user_id,
+        )
         .order_by(QueryLog.created_at.desc())
         .limit(limit)
         .offset(offset)
@@ -137,7 +149,9 @@ def add_feedback(
     Args:
         session: the request's database session.
         identity: the authenticated caller. The query must belong to
-            ``identity.tenant_id``; otherwise ``QueryNotFoundError``.
+            ``identity.tenant_id`` and have been asked by ``identity.user_id``;
+            otherwise ``QueryNotFoundError``. One user cannot rate, or learn of
+            the existence of, another user's query.
         query_id: the query log ID.
         value: ``"up"`` or ``"down"``.
 
@@ -145,14 +159,18 @@ def add_feedback(
         The updated :class:`QueryLog`.
 
     Raises:
-        QueryNotFoundError: if no query with ``query_id`` exists in the caller's tenant.
+        QueryNotFoundError: if no query with ``query_id`` was asked by the caller.
         InvalidFeedbackError: if ``value`` is not ``"up"`` or ``"down"``.
     """
     if value not in ("up", "down"):
         raise InvalidFeedbackError("feedback must be 'up' or 'down'")
 
     log = session.get(QueryLog, query_id)
-    if log is None or log.tenant_id != identity.tenant_id:
+    if (
+        log is None
+        or log.tenant_id != identity.tenant_id
+        or log.user_id != identity.user_id
+    ):
         raise QueryNotFoundError("query not found")
 
     log.feedback = value

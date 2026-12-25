@@ -15,6 +15,7 @@ them re-ranked by relevance to the question.
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 from typing import Final, Protocol
 
@@ -138,14 +139,18 @@ class CrossEncoderReranker:
             self._model = CrossEncoder(self.model_name, device=self._device)
         except ImportError:
             logger.warning(
-                "sentence-transformers not installed; reranking disabled. "
-                "Install with: pip install sentence-transformers torch"
+                "sentence-transformers is not installed, so reranking is off and "
+                "results keep their fused order. To turn it on, install the optional "
+                "extra (pip install -r requirements-rerank.txt) and restart."
             )
             self._model = None
-        except Exception:  # noqa: BLE001 - model load failure
+        except Exception:
             logger.warning(
-                "failed to load cross-encoder model %s; reranking disabled",
+                "failed to load cross-encoder model %s; reranking disabled. The "
+                "model is downloaded from Hugging Face on first use, so the server "
+                "needs access there (or a pre-downloaded copy in the HF cache).",
                 self.model_name,
+                exc_info=True,
             )
             self._model = None
 
@@ -185,8 +190,9 @@ class CrossEncoderReranker:
                 result = result[:top_k]
             return result
 
-        # Sort by score descending
-        scored = list(zip(candidates, scores, strict=True))
+        # Sort by score descending. The model returns numpy floats; plain floats
+        # keep the scores JSON-serialisable for logging and evaluation.
+        scored = [(chunk, float(score)) for chunk, score in zip(candidates, scores, strict=True)]
         scored.sort(key=lambda x: x[1], reverse=True)
 
         if top_k is not None:
@@ -199,19 +205,48 @@ def get_reranker(
     enabled: bool = True,
     model_name: str | None = None,
 ) -> Reranker:
-    """Factory function to get a reranker instance.
+    """The reranker for this process.
+
+    The cross-encoder is built **once per model name and reused**. It used to be
+    built for every question, which reloaded the model from disk on every request:
+    seconds of latency per answer once ``sentence-transformers`` is installed, and
+    a "not installed" warning per question when it is not. A model that fails to
+    load is cached too, so the warning is logged once; restart the process after
+    installing the extra (see ``requirements-rerank.txt``).
 
     Args:
         enabled: whether to enable reranking. If False, returns NoOpReranker.
         model_name: optional model name for CrossEncoderReranker.
-
-    Returns:
-        A reranker instance.
     """
     if not enabled:
         return NoOpReranker()
+    return _cached_cross_encoder(model_name or DEFAULT_CROSS_ENCODER_MODEL)
 
-    return CrossEncoderReranker(model_name=model_name or DEFAULT_CROSS_ENCODER_MODEL)
+
+_RERANKER_LOCK = threading.Lock()
+_RERANKERS: dict[str, CrossEncoderReranker] = {}
+
+
+def _cached_cross_encoder(model_name: str) -> CrossEncoderReranker:
+    """One :class:`CrossEncoderReranker` per model, built under a lock.
+
+    The lock keeps two concurrent first requests from loading the model twice.
+    """
+    reranker = _RERANKERS.get(model_name)
+    if reranker is not None:
+        return reranker
+    with _RERANKER_LOCK:
+        reranker = _RERANKERS.get(model_name)
+        if reranker is None:
+            reranker = CrossEncoderReranker(model_name=model_name)
+            _RERANKERS[model_name] = reranker
+        return reranker
+
+
+def reset_reranker_cache() -> None:
+    """Forget every loaded reranker. For tests and after installing the extra."""
+    with _RERANKER_LOCK:
+        _RERANKERS.clear()
 
 
 def rerank_chunks(

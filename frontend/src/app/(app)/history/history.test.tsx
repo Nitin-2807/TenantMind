@@ -79,7 +79,7 @@ describe("History page", () => {
     await waitFor(() => {
       expect(screen.getByText("What is X?")).toBeInTheDocument();
     });
-    expect(screen.getByText(/success/i)).toBeInTheDocument();
+    expect(screen.getByText("Answered")).toBeInTheDocument();
     expect(screen.getByText(/150 ms/i)).toBeInTheDocument();
   });
 

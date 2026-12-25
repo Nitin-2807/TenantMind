@@ -1,7 +1,7 @@
 /**
  * Upload dialog tests: client-side validation must reject bad files without
  * ever hitting the network, and a valid upload must post multipart form data
- * with `allowed_roles` serialized as a JSON array.
+ * with one `allowed_roles` field per role.
  */
 
 import { render, screen, waitFor } from "@testing-library/react";
@@ -80,12 +80,12 @@ it("rejects a bad filename without calling the API", async () => {
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it("posts multipart form data with allowed_roles as a JSON array", async () => {
+it("posts multipart form data with one allowed_roles field per role", async () => {
   let captured: FormData | undefined;
   mockFetchByUrl((url, init) => {
     if (init?.method === "POST" && String(url).endsWith("/api/v1/documents")) {
       captured = init.body as FormData;
-      return jsonResponse({ status: 201, body: makeDoc({ allowed_roles: ["editor"] }) });
+      return jsonResponse({ status: 201, body: makeDoc({ allowed_roles: ["admin", "editor"] }) });
     }
     throw new Error(`Unexpected request: ${String(url)}`);
   });
@@ -106,7 +106,7 @@ it("posts multipart form data with allowed_roles as a JSON array", async () => {
   );
 
   const form = requireFormData(captured);
-  expect(form.get("allowed_roles")).toBe(JSON.stringify(["editor"]));
+  expect(form.getAll("allowed_roles")).toEqual(["admin", "editor"]);
   expect((form.get("file") as File | null)?.name).toBe("notes.txt");
 });
 

@@ -249,6 +249,8 @@ class TestLifecycleEvents:
             "answer": "The streamed answer.",
             "grounded": True,
             "context_truncated": False,
+            # No verifier is configured in tests (no Gemini key), so not checked.
+            "verification": "not_checked",
         }
 
         (citation,) = data["citations"]["citations"]
@@ -301,7 +303,9 @@ class TestCachedStream:
             chunk_index=3,
             page=2,
         )
+        first_asker_query_id = str(uuid.uuid4())
         cached = QueryResponse(
+            id=first_asker_query_id,
             question=QUESTION,
             answer="cached answer",
             citations=[citation],
@@ -328,6 +332,10 @@ class TestCachedStream:
         log = world.session.query(QueryLog).one()
         assert log.cache_hit is True
         assert log.status == "success"
+        # Feedback must land on this caller's own history row, not on the row of
+        # whoever asked first and populated the cache.
+        assert data["done"]["query_id"] == str(log.id)
+        assert data["done"]["query_id"] != first_asker_query_id
 
 
 class TestRateLimitedStream:

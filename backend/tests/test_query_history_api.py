@@ -71,6 +71,7 @@ def accounts(
     return {
         "acme": acme,
         "admin": admin,
+        "viewer": viewer,
         "admin_token": token_for(admin, acme, auth_settings),
         "viewer_token": token_for(viewer, acme, auth_settings),
         "editor_token": token_for(editor, acme, auth_settings),
@@ -160,13 +161,36 @@ class TestHistoryOverHttp:
         }
         assert {item["question"] for item in rival.json()["items"]} == {"rival one"}
 
+    def test_a_colleagues_history_is_not_visible(
+        self, api_client: Any, model_session: Any, accounts: dict[str, Any]
+    ) -> None:
+        """Same tenant, different user: an admin's questions and answers stay theirs.
+
+        An admin's answer can quote a document a viewer's role may not open, so
+        tenant scoping alone would leak it through the history page.
+        """
+        seed_query(
+            model_session,
+            tenant=accounts["acme"],
+            user=accounts["admin"],
+            question="admin only question",
+            answer="drawn from an admin-only document",
+        )
+
+        viewer = api_client.get(
+            HISTORY_PATH, headers=credentials(accounts["viewer_token"])
+        )
+
+        assert viewer.status_code == 200
+        assert viewer.json()["items"] == []
+
     def test_history_shape_and_echoed_paging(
         self, api_client: Any, model_session: Any, accounts: dict[str, Any]
     ) -> None:
         log = seed_query(
             model_session,
             tenant=accounts["acme"],
-            user=accounts["admin"],
+            user=accounts["viewer"],
             question="one",
         )
         assert log is not None
@@ -216,7 +240,7 @@ class TestFeedbackOverHttp:
         log = seed_query(
             model_session,
             tenant=accounts["acme"],
-            user=accounts["admin"],
+            user=accounts["viewer"],
             question="was this helpful",
         )
         assert log is not None
@@ -239,6 +263,25 @@ class TestFeedbackOverHttp:
         persisted = model_session.get(type(log), log.id)
         assert persisted is not None
         assert persisted.feedback == "up"
+
+    def test_a_colleagues_query_is_a_404(
+        self, api_client: Any, model_session: Any, accounts: dict[str, Any]
+    ) -> None:
+        log = seed_query(
+            model_session,
+            tenant=accounts["acme"],
+            user=accounts["admin"],
+            question="someone else's question",
+        )
+        assert log is not None
+
+        response = api_client.post(
+            FEEDBACK_PATH.format(query_id=log.id),
+            json={"value": "down"},
+            headers=credentials(accounts["viewer_token"]),
+        )
+
+        assert response.status_code == 404
 
     def test_another_tenants_query_is_a_404(
         self, api_client: Any, model_session: Any, accounts: dict[str, Any]

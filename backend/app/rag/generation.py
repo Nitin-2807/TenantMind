@@ -97,6 +97,7 @@ surprise as a programming bug.
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
@@ -189,7 +190,25 @@ class GenerationProviderUnavailable(GenerationError):
     down" from "the provider answered, and what it said was not an answer" — the
     first is worth retrying and the second is not. Callers that do not care need
     only catch the parent.
+
+    Attributes:
+        status: the HTTP status the provider answered with, or ``None`` when no
+            response arrived (timeout, unreachable, no credential). Read by
+            :class:`ResilientGenerationProvider` to decide between retrying,
+            falling back to another model, and giving up.
     """
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+#: Statuses worth trying again on the same model: rate limits and server faults.
+RETRYABLE_STATUSES: Final[frozenset[int]] = frozenset({408, 429, 500, 502, 503, 504})
+
+#: Statuses where a *different* model may still work: the above, plus 404, which is
+#: what Google returns for a model it has retired.
+FALLBACK_STATUSES: Final[frozenset[int]] = RETRYABLE_STATUSES | {404}
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,7 +389,8 @@ class GeminiGenerationProvider(GenerationProvider):
             # `GenerationError` would be this module guessing at a contract it does
             # not have.
             raise GenerationProviderUnavailable(
-                f"the generation provider answered {status}: {self._reason(body)}"
+                f"the generation provider answered {status}: {self._reason(body)}",
+                status=status,
             )
         return _GenerateResponse.from_payload(_decode_json(body)).text
 
@@ -464,7 +484,8 @@ class GeminiGenerationProvider(GenerationProvider):
             # either.
             raise GenerationProviderUnavailable(
                 f"the generation provider answered {exc.code}: "
-                f"{self._reason(exc.read())}"
+                f"{self._reason(exc.read())}",
+                status=exc.code,
             ) from exc
         except urllib.error.URLError as exc:
             # A timeout reaches us two different ways depending on where it happens:
@@ -495,6 +516,83 @@ class GeminiGenerationProvider(GenerationProvider):
                 "the generation provider did not answer within "
                 f"{GENERATION_TIMEOUT_SECONDS:g}s"
             ) from exc
+
+
+class ResilientGenerationProvider(GenerationProvider):
+    """Try the main model, retry it briefly, then fall back to other models.
+
+    Before this, one rate-limit (``429``) or server fault from the main model failed
+    the question outright. Now:
+
+    1. A *retryable* failure (rate limit, server error, timeout, unreachable) is
+       retried on the same model up to ``retries`` times, waiting ``backoff``,
+       then twice that, between attempts.
+    2. If the model is still failing for a retryable reason, or Google answers
+       ``404`` because it has retired the model, the next model in ``providers``
+       is tried the same way.
+    3. Anything else (a bad request, a refused key, an unusable answer) is raised
+       at once: another attempt or another model would fail the same way.
+
+    The last failure is raised if every model fails, so the query layer still
+    answers with its documented ``503``.
+
+    Nothing is logged here (see the module docstring); :attr:`attempts` records
+    the model and status of each failed attempt of the latest call, and
+    :attr:`last_model` the model that answered, for the caller to log.
+    """
+
+    def __init__(
+        self,
+        providers: list[GenerationProvider],
+        *,
+        retries: int = 1,
+        backoff: float = 1.0,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if not providers:
+            raise ValueError("at least one provider is required")
+        self._providers = providers
+        self._retries = max(0, retries)
+        self._backoff = max(0.0, backoff)
+        self._sleep = sleep
+        #: The model that produced the most recent answer, for logs.
+        self.last_model: str | None = None
+        #: ``(model, status)`` for each failed attempt of the most recent call.
+        self.attempts: list[tuple[str, int | None]] = []
+
+    @property
+    def model_name(self) -> str:
+        return self._providers[0].model_name
+
+    @property
+    def model_names(self) -> list[str]:
+        return [provider.model_name for provider in self._providers]
+
+    def generate(self, *, instructions: str, question: str, evidence: str) -> str:
+        last: GenerationProviderUnavailable | None = None
+        self.attempts = []
+        self.last_model = None
+        for provider in self._providers:
+            for attempt in range(self._retries + 1):
+                try:
+                    text = provider.generate(
+                        instructions=instructions, question=question, evidence=evidence
+                    )
+                except GenerationProviderUnavailable as exc:
+                    last = exc
+                    self.attempts.append((provider.model_name, exc.status))
+                    retryable = exc.status is None or exc.status in RETRYABLE_STATUSES
+                    if retryable and attempt < self._retries:
+                        self._sleep(self._backoff * (2**attempt))
+                        continue
+                    if exc.status is None or exc.status in FALLBACK_STATUSES:
+                        break  # next model
+                    raise
+                else:
+                    self.last_model = provider.model_name
+                    return text
+        assert last is not None
+        raise last
 
 
 def build_generation_provider(
@@ -535,7 +633,21 @@ def build_generation_provider(
                     "cannot authenticate. Set it from the environment; it is read "
                     "here and nowhere else."
                 )
-            return GeminiGenerationProvider(settings, transport=transport)
+            models = [settings.llm_model]
+            fallback = (settings.llm_fallback_model or "").strip()
+            if fallback and fallback != settings.llm_model:
+                models.append(fallback)
+            providers: list[GenerationProvider] = [
+                GeminiGenerationProvider(
+                    settings.model_copy(update={"llm_model": model}), transport=transport
+                )
+                for model in models
+            ]
+            return ResilientGenerationProvider(
+                providers,
+                retries=settings.llm_max_retries,
+                backoff=settings.llm_retry_backoff_seconds,
+            )
         case _:
             raise GenerationError(
                 f"no generation provider is implemented for {settings.llm_provider!r}"

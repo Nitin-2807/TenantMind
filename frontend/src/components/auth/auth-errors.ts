@@ -8,7 +8,7 @@
  * Tokens are never part of any message.
  */
 
-import { ApiError, NetworkError } from "@/lib/errors";
+import { ApiError, NetworkError, RateLimitError } from "@/lib/errors";
 
 const NETWORK_MESSAGE = "Could not reach the server. Check your connection and try again.";
 const RATE_LIMIT_MESSAGE = "Too many requests. Please try again shortly.";
@@ -19,6 +19,19 @@ function isNetworkError(error: unknown): boolean {
   return error instanceof NetworkError || (error instanceof Error && error.name === "NetworkError");
 }
 
+/**
+ * The wait after too many failed sign-ins, from the `Retry-After` header the
+ * login endpoint sends (seconds). Rounded up to whole minutes.
+ */
+function signInLockoutMessage(error: ApiError): string {
+  const seconds = error instanceof RateLimitError ? error.retryAfter : undefined;
+  if (!seconds || seconds <= 0) {
+    return "Too many sign-in attempts. Please wait a few minutes and try again.";
+  }
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return `Too many sign-in attempts. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
+}
+
 /** Message for a failed sign-in attempt. */
 export function loginErrorMessage(error: unknown): string {
   if (isNetworkError(error)) return NETWORK_MESSAGE;
@@ -26,7 +39,7 @@ export function loginErrorMessage(error: unknown): string {
     if (error.status === 401) {
       return "We couldn't sign you in. Check the workspace slug, email, and password.";
     }
-    if (error.status === 429) return RATE_LIMIT_MESSAGE;
+    if (error.status === 429) return signInLockoutMessage(error);
     if (error.detail) return error.detail;
   }
   return LOGIN_FALLBACK;

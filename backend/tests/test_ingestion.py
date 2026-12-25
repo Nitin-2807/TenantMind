@@ -1228,6 +1228,31 @@ class TestIdempotency:
         assert len(stored) == first.chunk_count
         assert world.reloaded(document.id).chunk_count == first.chunk_count
 
+    def test_re_ingesting_does_not_multiply_keyword_search_rows(
+        self, world: World
+    ) -> None:
+        """The ``document_chunks`` rows BM25 reads are replaced, like the points.
+
+        They used to be appended on every run, so a retried or re-run document had
+        two copies of each chunk in keyword search while ``chunk_count`` said one.
+        """
+        from sqlalchemy import func, select
+
+        from app.models.document import DocumentChunk
+
+        document = world.make_document()
+
+        world.ingest(document.id)
+        world.ingest(document.id)
+        third = world.ingest(document.id)
+
+        rows = world.session.scalar(
+            select(func.count()).select_from(DocumentChunk).where(
+                DocumentChunk.document_id == document.id
+            )
+        )
+        assert rows == third.chunk_count
+
     def test_re_ingesting_replaces_the_text_rather_than_keeping_the_old(
         self, world: World
     ) -> None:

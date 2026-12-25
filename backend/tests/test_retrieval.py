@@ -1069,3 +1069,30 @@ class TestTheContextShape:
         assert changed.text == "edited after retrieval"
         assert chunk.text == "The retrieval budget is 4000 characters."
         assert not hasattr(chunk, "__dict__")
+
+class TestKeywordQueryTerms:
+    """The BM25 query string: OR of words, no operators, nothing interpolated."""
+
+    def test_a_question_becomes_an_or_of_its_words(self) -> None:
+        from app.rag.bm25 import _tsquery_terms
+
+        assert _tsquery_terms("How many days of leave?") == "how | many | days | of | leave"
+
+    def test_operators_and_bind_markers_are_stripped(self) -> None:
+        from app.rag.bm25 import _tsquery_terms
+
+        terms = _tsquery_terms("x' | !y <-> :limit & foo_bar")
+        assert terms == "x | y | limit | foo | bar"
+        assert not set(terms) & set("'!&<>:()_")
+
+    def test_a_question_with_no_words_searches_nothing(self) -> None:
+        from app.rag.bm25 import _tsquery_terms
+
+        assert _tsquery_terms("?!...") == ""
+
+    def test_repeats_are_dropped_and_the_count_is_capped(self) -> None:
+        from app.rag.bm25 import MAX_QUERY_TERMS, _tsquery_terms
+
+        assert _tsquery_terms("leave leave LEAVE") == "leave"
+        many = " ".join(f"w{i}" for i in range(100))
+        assert len(_tsquery_terms(many).split(" | ")) == MAX_QUERY_TERMS

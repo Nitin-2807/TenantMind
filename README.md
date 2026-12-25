@@ -15,14 +15,14 @@ It is not a document chatbot. It is a production-oriented backend exercise in se
 - **Admin user management** — invite users, assign roles, deactivate accounts
 - **Password security** — Argon2id hashing, minimum 12 characters
 - **Refresh token revocation** — immediate logout, prevents session renewal
-- **Rate limiting** — declared framework (Redis-backed, not yet enforced)
+- **Rate limiting** — Redis-backed: questions per user per minute, and failed sign-ins per account and per client address
 - **Audit logging** — immutable trail of admin actions
 
 ### Document Ingestion
 - **Async pipeline** — upload → Celery queue → parse → chunk → embed → Qdrant + PostgreSQL BM25
 - **Supported formats** — PDF, DOCX, XLSX, PPTX, TXT, Markdown, HTML
 - **Chunking** — 1200 chars with 200 char overlap, page-aware
-- **Embeddings** — Google `text-embedding-004` (768 dim) or static test provider
+- **Embeddings** — Google `gemini-embedding-001` (768 dim via `outputDimensionality`) or static test provider
 - **Idempotent retries** — transient failures re-queued with exponential backoff
 - **Stale reconciliation** — documents stuck in `processing` re-queued after 5 min
 
@@ -62,7 +62,7 @@ Backend (FastAPI, Python 3.12)
                 ├── Parse (PDF/DOCX/XLSX/PPTX/TXT/MD/HTML)
                 ├── Clean (normalize, dedupe)
                 ├── Chunk (1200 chars, 200 overlap)
-                ├── Embed (Google text-embedding-004, 768d)
+                ├── Embed (Google gemini-embedding-001, 768d)
                 ├── Index (Qdrant collection + PostgreSQL BM25)
                 ├── Retrieve (hybrid dense + BM25, RRF, optional rerank)
                 ├── Authorize (re-verify RBAC per chunk)
@@ -87,7 +87,7 @@ Frontend
 1. **Parse** — extract text from PDF/DOCX/XLSX/PPTX/TXT/MD/HTML via `pypdf`, `python-docx`, `openpyxl`, `markdown-it-py`
 2. **Clean** — normalize whitespace, remove control chars, dedupe consecutive lines
 3. **Chunk** — 1200 chars, 200 overlap, page-aware (one page ≤ 1200 chars → one chunk)
-4. **Embed** — Google `text-embedding-004` (768-dim), batch size 100; fallback static provider for dev
+4. **Embed** — Google `gemini-embedding-001` (768-dim), batch size 100; fallback static provider for dev
 5. **Index** — upsert to Qdrant (`tenant_<uuid>` collection, cosine), upsert to PostgreSQL `document_chunks` with `tsvector`
 6. **Retrieve** —
    - Dense: Qdrant top-k=5 cosine
@@ -107,7 +107,7 @@ Frontend
 - **Role hierarchy** — admin > editor > viewer, enforced at API + retrieval layers
 - **Refresh token revocation** — SHA-256 stored, rotation on use, immediate revocation on logout
 - **Password hashing** — Argon2id (m=65536, t=3, p=4), verified via `passlib`
-- **Rate limiting** — declared (60/min, 60s window), Redis-backed, not yet enforced
+- **Rate limiting** — Redis-backed: 60 questions per user per minute; sign-in locks for 15 minutes after 5 failures for one account or 30 from one client address (see `LOGIN_TRUSTED_PROXIES` and `TRUST_FORWARDED_FOR` in `.env.example`)
 - **Upload limits** — 10 MB max, enforced at streaming write (413 before full receive)
 - **Prompt injection defense** — evidence never concatenated into instructions, strict field separation in generation
 - **Secrets** — environment variables only, `SecretStr` in Settings, masked in logs/repr
@@ -132,7 +132,7 @@ Frontend
 ### RAG / ML
 - Qdrant 1.19 (vector store)
 - PostgreSQL 16 (BM25 via `tsvector` + GIN)
-- Google Generative Language API (`text-embedding-004`, `gemini-3.5-flash`)
+- Google Generative Language API (`gemini-embedding-001`, `gemini-3.5-flash`)
 - sentence-transformers (optional, cross-encoder reranker)
 
 ### Infrastructure
@@ -231,6 +231,8 @@ cd TenantMind
 # 2. Backend virtualenv + dependencies
 python3.12 -m venv .venv
 ./.venv/bin/pip install -r backend/requirements.txt
+# Optional: cross-encoder reranking (CPU-only PyTorch, a few hundred MB)
+# ./.venv/bin/pip install -r backend/requirements-rerank.txt
 
 # 3. Frontend dependencies
 cd frontend && npm install && cd ..
@@ -341,10 +343,10 @@ An evaluation package exists at `backend/evaluation/` with:
 
 ## Known Limitations
 
-- **Reranker optional** — requires `sentence-transformers` + `torch` (CUDA wheel, not in default deps)
+- **Reranker optional** — install `backend/requirements-rerank.txt` (CPU-only PyTorch + sentence-transformers); without it reranking is skipped with one log line. The model downloads from Hugging Face on first use
 - **PostgreSQL-specific BM25** — relies on `tsvector`/`GIN`, not portable to other SQL databases
 - **Gemini API dependency** — generation requires external API key, subject to Google rate limits/quota
-- **Rate limiting declared not enforced** — Redis-backed limiting not yet implemented
+- **Rate limiting is fail-open** — if Redis is down, question and sign-in limits are not applied (Argon2 still makes each password guess slow)
 - **No SSO/SAML** — local auth only
 - **Single-region** — no multi-region replication for Qdrant/Redis/PostgreSQL
 - **Evaluation stand-ins** — Phase 8 results use lexical-hash/extractive providers, not Gemini

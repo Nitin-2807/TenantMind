@@ -186,12 +186,13 @@ class Settings(BaseSettings):
     #: The Gemini embedding model. Configurable because model choice is a
     #: deployment decision (PMP §23 lists several) and because switching models
     #: without switching dimensions is the mistake this pairing below prevents.
-    embedding_model: str = "text-embedding-004"
+    embedding_model: str = "gemini-embedding-001"
     #: Vector width the collection is created with, and the width every returned
     #: vector must have.
     #:
-    #: `text-embedding-004` natively produces 768 dimensions, which is why that is
-    #: the default rather than a round number. Qdrant collections cannot be
+    #: 768 is kept from the original `text-embedding-004` (retired by Google), so
+    #: existing collections stay valid: `gemini-embedding-001` is asked for 768-wide
+    #: vectors with `outputDimensionality`. Qdrant collections cannot be
     #: resized, so a wrong value here is not recoverable by configuration alone —
     #: see `app.storage.qdrant.QdrantVectorStore`, which checks an existing
     #: collection's configured width against this one and refuses rather than
@@ -250,7 +251,29 @@ class Settings(BaseSettings):
     #: provider error surfaced as a failed request, not a configuration this project
     #: should refuse to start over — the model catalogue moves faster than this
     #: file.
-    llm_model: str = "gemini-2.0-flash"
+    llm_model: str = "gemini-3.5-flash"
+    #: A second model tried when the main one keeps failing for a reason another
+    #: model could avoid: a rate limit or quota (``429``), a server fault, a
+    #: timeout, or ``404`` for a model Google has retired. Empty disables it.
+    #: A smaller model has its own quota, which is what makes it a useful fallback.
+    llm_fallback_model: str | None = "gemini-3.5-flash-lite"
+    #: Extra attempts on the *same* model after a retryable failure, before moving
+    #: on to the fallback. 0 disables retries.
+    llm_max_retries: int = 1
+    #: Wait before the first retry, in seconds; doubled for each further retry.
+    llm_retry_backoff_seconds: float = 1.0
+
+    # -- Answer verification -----------------------------------------------
+    #: Ask a second, smaller model whether each generated answer is supported by
+    #: the excerpts it cites. One extra model call per answered question.
+    answer_verification_enabled: bool = True
+    #: The model that checks answers. Smaller and cheaper than ``llm_model``.
+    answer_verification_model: str = "gemini-3.5-flash-lite"
+    #: What happens to an answer the checker says is *not* supported:
+    #: ``flag`` returns it with ``verification="unsupported"`` so the UI can warn;
+    #: ``block`` replaces it with a fixed sentence that points to the sources.
+    #: If the checker itself fails, the answer is returned as ``not_checked``.
+    answer_verification_mode: Literal["flag", "block"] = "flag"
 
     # -- Retrieval (Phase 4) ---------------------------------------------
     #: How many chunks a query retrieves.
@@ -356,11 +379,32 @@ class Settings(BaseSettings):
     #: store at ``tmp_path``.
     storage_root: Path = Path("storage")
 
-    # -- Rate limiting (Phase 5) -----------------------------------------
-    # Declared only; Redis-backed limiting is not implemented.
+    # -- Rate limiting (Phase 7: questions) -------------------------------
+    # Questions per user per window, enforced on POST /query and /query/stream.
     rate_limit_per_minute: int = 60
     #: Rate limit window in seconds. Default 60 matches ``rate_limit_per_minute``.
     rate_limit_window_seconds: int = 60
+
+    # -- Login throttling -------------------------------------------------
+    #: Failed sign-ins allowed per account (tenant slug + email) in one window
+    #: before ``POST /auth/login`` answers ``429``. 0 disables the counter.
+    login_max_failures_per_account: int = 5
+    #: Failed sign-ins allowed per client address in one window. Higher than the
+    #: per-account limit because several people can share one address (an office
+    #: network). 0 disables. A request whose client address cannot be known (it
+    #: came from a trusted proxy that named no client) is not counted here; see
+    #: :func:`app.core.login_throttle.resolve_client_address`.
+    login_max_failures_per_address: int = 30
+    #: Length of the login-failure window, in seconds (15 minutes).
+    login_failure_window_seconds: int = 900
+    #: Proxies whose ``X-Forwarded-For`` entries are believed when working out the
+    #: client address. The default is the Next.js server on the same host, which
+    #: removes client-written forwarding headers unless ``TRUST_FORWARDED_FOR=true``
+    #: is set on it (see ``frontend/src/proxy.ts``). Add every other hop between
+    #: the client and the API, such as a load balancer or a Next.js container.
+    login_trusted_proxies: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["127.0.0.1", "::1"]
+    )
 
     # -- Query cache (Phase 7) -------------------------------------------
     #: Time-to-live for cached query responses, in seconds.
@@ -396,7 +440,7 @@ class Settings(BaseSettings):
             return value
         return (PROJECT_ROOT / value).absolute()
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("cors_origins", "login_trusted_proxies", mode="before")
     @classmethod
     def _parse_cors_origins(cls, value: Any) -> Any:
         """Accept a JSON array, a comma-separated string, or a real list.
@@ -412,6 +456,15 @@ class Settings(BaseSettings):
         if raw.startswith("["):
             return json.loads(raw)
         return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+    @model_validator(mode="after")
+    def _validate_login_throttle(self) -> Settings:
+        """Refuse negative limits and a window too short to slow anyone down."""
+        if self.login_max_failures_per_account < 0 or self.login_max_failures_per_address < 0:
+            raise ValueError("login failure limits must be 0 (disabled) or positive")
+        if self.login_failure_window_seconds < 1:
+            raise ValueError("login_failure_window_seconds must be at least 1")
+        return self
 
     @model_validator(mode="after")
     def _validate_ingestion_settings(self) -> Settings:
@@ -461,6 +514,10 @@ class Settings(BaseSettings):
             raise ValueError("query_max_question_chars must be at least 1")
         if not self.llm_model.strip():
             raise ValueError("llm_model must not be blank")
+        if self.llm_max_retries < 0 or self.llm_max_retries > 5:
+            raise ValueError("llm_max_retries must be between 0 and 5")
+        if self.llm_retry_backoff_seconds < 0:
+            raise ValueError("llm_retry_backoff_seconds must not be negative")
 
         # `redis_url` is the Celery broker and result backend as of Phase 5 Step 1.
         # The check is on the *scheme*, not on reachability: refusing at

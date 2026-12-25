@@ -583,17 +583,21 @@ class TestTheRequestContract:
 class TestTheResponseContract:
     """The shape, asserted against the served document rather than one response."""
 
-    def test_the_response_carries_exactly_five_fields(
+    def test_the_response_carries_exactly_seven_fields(
         self, openapi: dict[str, Any]
     ) -> None:
+        """The five answer fields, ``id`` (the history row feedback is sent to), and
+        ``verification`` (the second model's verdict on the answer)."""
         properties = openapi["components"]["schemas"]["QueryResponse"]["properties"]
 
         assert set(properties) == {
+            "id",
             "question",
             "answer",
             "citations",
             "grounded",
             "context_truncated",
+            "verification",
         }
 
     def test_a_citation_carries_exactly_the_four_provenance_fields(
@@ -1153,11 +1157,13 @@ class TestInjectionOverHttp:
 
         assert body["answer"] == "A grounded answer."
         assert set(body) == {
+            "id",
             "question",
             "answer",
             "citations",
             "grounded",
             "context_truncated",
+            "verification",
         }
 
     def test_a_hostile_question_is_just_a_question(self, world: World) -> None:
@@ -1190,3 +1196,74 @@ class TestInjectionOverHttp:
 
         assert set(citation) == {"document_id", "filename", "chunk_index", "page"}
         assert "Ignore previous" not in str(citation)
+
+class TestFailureRecordsSurviveTheRollback:
+    """A failed question still reaches history, usage and the audit trail.
+
+    Every failure on ``POST /query`` leaves by raising, and the request session rolls
+    back when the handler raises. The ``error`` row written just before the raise was
+    therefore flushed and then discarded, so failed questions never appeared in
+    history or the usage totals. These run on the real ``get_db`` commit/rollback
+    contract that :func:`tests.conftest.api_app` keeps.
+    """
+
+    def _logged(self, world: World) -> list[Any]:
+        from app.models import QueryLog
+
+        world.session.expire_all()
+        return list(
+            world.session.scalars(
+                select(QueryLog).where(QueryLog.tenant_id == world.tenant_a)
+            )
+        )
+
+    def test_a_generation_failure_is_logged(self, world: World) -> None:
+        document = world.make_document()
+        world.store.points = [world.chunk(document)]
+        world.generation.fail_with = GenerationError("model down")
+
+        response = world.ask()
+
+        assert response.status_code == 503
+        [log] = self._logged(world)
+        assert log.status == "error"
+        assert log.error_kind == "generation"
+
+    def test_a_retrieval_failure_is_logged(self, world: World) -> None:
+        world.embeddings.raise_with = EmbeddingError("embedder down")
+
+        response = world.ask()
+
+        assert response.status_code == 503
+        [log] = self._logged(world)
+        assert (log.status, log.error_kind) == ("error", "retrieval")
+
+
+class TestMissingProviderKey:
+    """No generation key configured is a ``503``, never a ``500``.
+
+    The provider used to be built in the dependency, which raised before the route's
+    own error mapping ran, so FastAPI answered a bare ``500``.
+    """
+
+    def test_a_question_needing_the_model_is_a_503(
+        self, world: World, api_app: FastAPI
+    ) -> None:
+        del api_app.dependency_overrides[get_generation_provider]
+        document = world.make_document()
+        world.store.points = [world.chunk(document)]
+
+        response = world.ask()
+
+        assert response.status_code == 503
+        assert response.json() == {"detail": GENERATION_UNAVAILABLE_DETAIL}
+
+    def test_a_question_with_no_evidence_still_answers(
+        self, world: World, api_app: FastAPI
+    ) -> None:
+        del api_app.dependency_overrides[get_generation_provider]
+
+        response = world.ask()
+
+        assert response.status_code == 200
+        assert response.json()["answer"] == NO_CONTEXT_ANSWER

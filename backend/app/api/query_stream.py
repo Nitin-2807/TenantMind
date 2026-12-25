@@ -50,6 +50,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
+    AnswerVerifierDep,
     AppSettings,
     EmbeddingProviderDep,
     GenerationProviderDep,
@@ -144,6 +145,7 @@ def stream_query(
     store: VectorStore,
     embedding_provider: EmbeddingProviderDep,
     generation_provider: GenerationProviderDep,
+    verifier: AnswerVerifierDep,
     app_settings: AppSettings,
     redis_client: RedisClient,
     session: Session = DbSession,
@@ -176,6 +178,7 @@ def stream_query(
         except RateLimitExceeded as exc:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_empty_answer(request.question),
@@ -208,6 +211,7 @@ def stream_query(
         if cached is not None:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_cached_to_answer(cached),
@@ -223,6 +227,8 @@ def stream_query(
                 outcome="success",
                 details={"cache_hit": True},
             )
+            # The row was written with the id the ``start`` event announced, so
+            # feedback for this answer reaches this caller's own history row.
             yield _sse_event(
                 "answer",
                 {
@@ -230,6 +236,7 @@ def stream_query(
                     "answer": cached.answer,
                     "grounded": cached.grounded,
                     "context_truncated": cached.context_truncated,
+                    "verification": cached.verification,
                 },
             )
             yield _sse_event(
@@ -252,10 +259,12 @@ def stream_query(
                 generation_provider=generation_provider,
                 settings=app_settings,
                 question=request.question,
+                verifier=verifier,
             )
         except QueryRejectedError:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_empty_answer(request.question),
@@ -269,6 +278,7 @@ def stream_query(
         except RetrievalFailedError:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_empty_answer(request.question),
@@ -284,6 +294,7 @@ def stream_query(
         except GenerationFailedError:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_empty_answer(request.question),
@@ -297,6 +308,7 @@ def stream_query(
         except QueryError:
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             record_query(
+                query_id=query_id,
                 session=session,
                 identity=identity,
                 answer=_empty_answer(request.question),
@@ -312,6 +324,7 @@ def stream_query(
 
         latency_ms = int((time.perf_counter() - start_time) * 1000)
         log = record_query(
+            query_id=query_id,
             session=session,
             identity=identity,
             answer=answer,
@@ -326,6 +339,7 @@ def stream_query(
             citations=citations_of(answer.citations),
             grounded=answer.grounded,
             context_truncated=answer.context_truncated,
+            verification=answer.verification,
         )
 
         # Cache the response (best-effort, fail-open).
@@ -346,7 +360,6 @@ def stream_query(
             details={"cache_hit": False},
         )
 
-        query_id = log.id if log else query_id
 
         yield _sse_event(
             "answer",
@@ -355,6 +368,7 @@ def stream_query(
                 "answer": answer.answer,
                 "grounded": answer.grounded,
                 "context_truncated": answer.context_truncated,
+                "verification": answer.verification,
             },
         )
         yield _sse_event(

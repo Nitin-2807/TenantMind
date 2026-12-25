@@ -107,7 +107,7 @@ def get_query_history(
     limit: int = 50,
     offset: int = 0,
 ) -> HistoryResponse:
-    """Return the caller's tenant query history, most recent first.
+    """Return the queries the caller asked, most recent first.
 
     ``limit`` is capped at 200 and ``offset`` must be non-negative; the
     service derives the tenant from the authenticated identity.

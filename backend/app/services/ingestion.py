@@ -153,6 +153,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Final, TypeVar
 
+from sqlalchemy import delete as sa_delete
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -1063,6 +1064,18 @@ def _store_document_chunks(
         document: the document being ingested.
         points: the VectorPoints that were just upserted to Qdrant.
     """
+    # Replace, never append. A document can be ingested more than once (a retry,
+    # the stale-document reconciler, a re-run), and appending gave it two copies
+    # of every chunk: keyword search then returned each passage twice and ranked
+    # re-ingested documents above others, while chunk_count still said one copy.
+    # The delete runs in the same transaction as the inserts and the ``ready``
+    # write, so a failed run leaves the previous rows in place.
+    session.execute(
+        sa_delete(DocumentChunk).where(
+            DocumentChunk.document_id == document.id,
+            DocumentChunk.tenant_id == document.tenant_id,
+        )
+    )
     for point in points:
         payload = point.payload
         # Extract chunk data from the payload (same fields as Qdrant payload)

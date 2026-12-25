@@ -624,3 +624,105 @@ class TestOfficeContainersShareTheirParts:
 #: Referenced by the last test above; kept as a name so the assertion reads as a
 #: statement about the helper rather than about a string literal.
 OXML_RELATIONSHIPS_PLACEHOLDER = "relationships"
+
+
+# ---------------------------------------------------------------------------
+# Structure that retrieval depends on (found in the end-to-end pipeline run)
+# ---------------------------------------------------------------------------
+
+
+def _unzip(data: bytes) -> dict[str, str]:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return {name: archive.read(name).decode("utf-8") for name in archive.namelist()}
+
+
+class TestDocxStructure:
+    def _docx(self) -> bytes:
+        import docx
+
+        document = docx.Document()
+        document.add_paragraph("Parking fees")
+        table = document.add_table(rows=2, cols=3)
+        table.cell(0, 0).text = "Zone A"
+        table.cell(0, 1).text = "12 euros"
+        table.cell(0, 2).text = "180 euros"
+        table.cell(1, 0).text = "Zone B"
+        table.cell(1, 1).merge(table.cell(1, 2)).text = "Free for staff"
+        document.add_paragraph("Bicycles go in the basement.")
+        buffer = io.BytesIO()
+        document.save(buffer)
+        return buffer.getvalue()
+
+    def test_a_table_stays_under_the_heading_that_introduces_it(self) -> None:
+        text = resolve_parser("memo.docx").parse(self._docx()).full_text
+
+        assert text.index("Parking fees") < text.index("Zone A") < text.index("Bicycles")
+
+    def test_a_merged_cell_is_read_once(self) -> None:
+        text = resolve_parser("memo.docx").parse(self._docx()).full_text
+
+        assert text.count("Free for staff") == 1
+        assert "Zone B\tFree for staff" in text
+
+
+class TestXlsxStructure:
+    def test_a_row_is_one_line_with_its_sheet_name(self) -> None:
+        text = resolve_parser("prices.xlsx").parse(
+            build_xlsx(
+                shared=["Supplier", "Terms", "Contoso", "Net 45"],
+                rows=[[0, 1], [2, 3]],
+                numbers=[[None, None], [None, None]],
+            )
+        ).full_text
+
+        assert "Sheet: Sheet1" in text
+        assert "Contoso | Net 45" in text
+
+    def test_without_a_workbook_part_sheets_sort_naturally(self) -> None:
+        parts = build_xlsx_parts(shared=["two"], rows=[[0]], numbers=[[None]])
+        sheet = parts.pop("xl/worksheets/sheet1.xml")
+        parts["xl/worksheets/sheet2.xml"] = sheet
+        parts["xl/worksheets/sheet10.xml"] = sheet.replace("<v>0</v>", "<v>1</v>")
+        parts["xl/sharedStrings.xml"] = parts["xl/sharedStrings.xml"].replace(
+            "<si><t>two</t></si>", "<si><t>two</t></si><si><t>ten</t></si>"
+        )
+        del parts["xl/workbook.xml"]
+
+        text = resolve_parser("prices.xlsx").parse(zip_parts(parts)).full_text
+
+        assert text.index("two") < text.index("ten")
+
+
+class TestPptxNotes:
+    def _with_notes(self, note_xml: str) -> bytes:
+        parts = _unzip(build_pptx(["Hiring"]))
+        parts["ppt/slides/_rels/slide1.xml.rels"] = (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Relationships xmlns="{OOXML_RELATIONSHIPS_NS}">'
+            '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/'
+            'officeDocument/2006/relationships/notesSlide" '
+            'Target="../notesSlides/notesSlide1.xml"/></Relationships>'
+        )
+        parts["ppt/notesSlides/notesSlide1.xml"] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<p:notes xmlns:p="{P_NS}" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            f"<p:cSld><p:spTree>{note_xml}</p:spTree></p:cSld></p:notes>"
+        )
+        return zip_parts(parts)
+
+    def test_speaker_notes_are_indexed_with_their_slide(self) -> None:
+        parsed = resolve_parser("deck.pptx").parse(
+            self._with_notes("<a:t>Four engineers, based in Lisbon.</a:t>")
+        )
+
+        [page] = parsed.pages
+        assert page.number == 1
+        assert "Notes: Four engineers, based in Lisbon." in page.text
+
+    def test_the_slide_number_field_is_not_a_note(self) -> None:
+        parsed = resolve_parser("deck.pptx").parse(
+            self._with_notes('<a:fld type="slidenum"><a:t>1</a:t></a:fld>')
+        )
+
+        assert "Notes" not in parsed.full_text

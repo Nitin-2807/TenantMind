@@ -34,6 +34,7 @@ from sqlalchemy.pool import QueuePool
 
 from app.core import config as config_module
 from app.core.config import Settings, get_settings
+from app.core.redis import get_redis_client
 from app.core.security import hash_password
 from app.db import engine as engine_module
 from app.db.base import Base
@@ -47,6 +48,7 @@ from app.main import create_app
 from app.models.tenant import Tenant
 from app.models.user import User, UserRole
 from app.storage.qdrant import get_vector_store
+from tests.redis import FakeRedis
 
 #: Bound by :func:`require` to whatever ``Session.get`` returned.
 T = TypeVar("T")
@@ -290,6 +292,11 @@ def api_app(
 
     application.dependency_overrides[get_settings] = lambda: active_auth_settings
     application.dependency_overrides[get_db] = _override_get_db
+    # Login throttling and the query cache read Redis. Unit tests run with no
+    # Redis server, so every app starts on its own empty in-memory fake; a test
+    # that needs a particular state installs its own override over this one.
+    fake_redis = FakeRedis()
+    application.dependency_overrides[get_redis_client] = lambda: fake_redis
     return application
 
 

@@ -107,9 +107,13 @@ describe("Chat", () => {
 
     // Feedback controls render only after `done`.
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Helpful" })).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Helpful" }),
+      ).toBeInTheDocument();
     });
-    expect(screen.getByRole("button", { name: "Not helpful" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Not helpful" }),
+    ).toBeInTheDocument();
 
     // InFlight should be false - send button enabled
     expect(screen.getByRole("button", { name: /Send/i })).not.toBeDisabled();
@@ -138,6 +142,63 @@ describe("Chat", () => {
     });
   });
 
+  it("warns when the second check could not confirm the answer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          createSseStream([
+            'event: start\ndata: {"query_id":"v1"}\n\n',
+            'event: answer\ndata: {"query_id":"v1","answer":"Thirty days.","grounded":true,"context_truncated":false,"verification":"unsupported"}\n\n',
+            'event: citations\ndata: {"query_id":"v1","citations":[]}\n\n',
+            'event: done\ndata: {"query_id":"v1","cache_hit":false}\n\n',
+          ]),
+        ),
+    );
+    const user = userEvent.setup();
+    renderChat();
+    await user.type(
+      screen.getByLabelText(/Ask a question/i),
+      "How much leave?",
+    );
+    await user.click(screen.getByRole("button", { name: /Send/i }));
+
+    expect(
+      await screen.findByText(
+        /couldn't confirm this answer from the cited sources/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("notes when the answer was checked against its sources", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          createSseStream([
+            'event: start\ndata: {"query_id":"v2"}\n\n',
+            'event: answer\ndata: {"query_id":"v2","answer":"Twenty-two days.","grounded":true,"context_truncated":false,"verification":"supported"}\n\n',
+            'event: citations\ndata: {"query_id":"v2","citations":[]}\n\n',
+            'event: done\ndata: {"query_id":"v2","cache_hit":false}\n\n',
+          ]),
+        ),
+    );
+    const user = userEvent.setup();
+    renderChat();
+    await user.type(
+      screen.getByLabelText(/Ask a question/i),
+      "How much leave?",
+    );
+    await user.click(screen.getByRole("button", { name: /Send/i }));
+
+    expect(
+      await screen.findByText("Checked against the cited sources."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't confirm/)).not.toBeInTheDocument();
+  });
+
   it("shows context_truncated notice when true", async () => {
     const chunks = [
       'event: start\ndata: {"query_id":"q3"}\n\n',
@@ -155,9 +216,7 @@ describe("Chat", () => {
     await user.click(screen.getByRole("button", { name: /Send/i }));
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/Context was truncated/i),
-      ).toBeInTheDocument();
+      expect(screen.getByText(/Context was truncated/i)).toBeInTheDocument();
     });
   });
 
@@ -243,7 +302,9 @@ describe("Chat", () => {
     await user.click(stopBtn);
 
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: /Stop/i })).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /Stop/i }),
+      ).not.toBeInTheDocument();
     });
 
     // No error message

@@ -12,6 +12,8 @@
  */
 
 import Link from "next/link";
+
+import { buttonClassName } from "@/components/ui/button-styles";
 import { useCallback, useEffect, useState } from "react";
 
 import { adminApi, documentsApi, queryApi } from "@/lib/api";
@@ -97,14 +99,17 @@ export default function DashboardPage() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-foreground">Dashboard</h1>
           <p className="mt-1 text-sm text-muted">
-            An overview of your workspace, straight from the live API.
+            {user ? `Signed in as ${user.email}. ` : ""}Here is what is happening in your workspace.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Link href="/assistant">
-            <span className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary-hover">
-              Ask a question
-            </span>
+          {state.status === "ready" && state.documents.length > 0 && (user?.role === "admin" || user?.role === "editor") ? (
+            <Link href="/documents" className={buttonClassName({ variant: "outline" })}>
+              Manage documents
+            </Link>
+          ) : null}
+          <Link href="/assistant" className={buttonClassName()}>
+            Ask a question
           </Link>
         </div>
       </div>

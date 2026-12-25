@@ -1027,11 +1027,17 @@ class TestBuildGenerationProvider:
     """The factory, and the one place a concrete class is named."""
 
     def test_gemini_is_the_configured_provider(self) -> None:
+        """The main model first, then the fallback, each a Gemini provider."""
+        from app.rag.generation import ResilientGenerationProvider
+
         provider = build_generation_provider(
             generation_settings(), transport=RecordingTransport()
         )
-        assert isinstance(provider, GeminiGenerationProvider)
+        assert isinstance(provider, ResilientGenerationProvider)
         assert isinstance(provider, GenerationProvider)
+        assert all(
+            isinstance(inner, GeminiGenerationProvider) for inner in provider._providers
+        )
 
     def test_the_model_comes_from_settings(self) -> None:
         """So "which model answered this" is a configuration question, and so a

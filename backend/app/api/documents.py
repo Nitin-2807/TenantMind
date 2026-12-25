@@ -86,11 +86,13 @@ from fastapi import (
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.api.deps import AppSettings, FileStore
+from app.api.deps import AppSettings, FileStore, VectorStore
 from app.api.rbac import require_role
 from app.core.identity import AuthenticatedIdentity
+from app.core.redis import RedisClient
 from app.db.session import DbSession
 from app.models.user import UserRole
+from app.rag.cache import QueryCache
 from app.schemas.documents import (
     DocumentAllowedRoles,
     DocumentListResponse,
@@ -108,6 +110,7 @@ from app.services.documents import (
 )
 from app.services.uploads import UploadRejectedError
 from app.storage.local import FileTooLargeError
+from app.storage.qdrant import QdrantVectorStore
 from app.workers.ingestion import EnqueueError, enqueue_ingestion
 
 logger = logging.getLogger(__name__)
@@ -372,6 +375,9 @@ def remove_document(
     document_id: uuid.UUID,
     identity: AdminIdentity,
     storage: FileStore,
+    store: VectorStore,
+    redis_client: RedisClient,
+    app_settings: AppSettings,
     session: Session = DbSession,
 ) -> Response:
     """Delete one document and its stored file.
@@ -392,7 +398,46 @@ def remove_document(
         )
     except DocumentNotFoundError as exc:
         raise _not_found(exc) from exc
+    # Commit before the clean-up below, so a failed commit cannot leave a live
+    # document whose vectors were already removed.
+    session.commit()
+    _forget_document(
+        store=store,
+        cache=QueryCache(
+            client=redis_client, ttl_seconds=app_settings.query_cache_ttl_seconds
+        ),
+        tenant_id=identity.tenant_id,
+        document_id=document_id,
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _forget_document(
+    *,
+    store: QdrantVectorStore,
+    cache: QueryCache,
+    tenant_id: uuid.UUID,
+    document_id: uuid.UUID,
+) -> None:
+    """Remove a deleted document's vectors and the tenant's cached answers.
+
+    Before this, a delete removed the row and the file but left every chunk vector
+    in Qdrant. Retrieval re-checks PostgreSQL, so nothing leaked, but the orphaned
+    points kept competing for the top-k slots and were then discarded, so answers
+    got thinner with every deletion; a cached answer could also keep citing the
+    deleted document until it expired. Both steps are best-effort: the document is
+    already gone, and a clean-up failure is logged rather than turned into an error
+    for a delete that succeeded.
+    """
+    try:
+        store.delete_document_points(tenant_id, document_id)
+    except Exception:  # best-effort clean-up after a committed delete
+        logger.warning(
+            "document %s was deleted but its vectors could not be removed",
+            document_id,
+            exc_info=True,
+        )
+    cache.invalidate_tenant(str(tenant_id))
 
 
 @admin_router.get(

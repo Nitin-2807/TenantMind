@@ -4,13 +4,14 @@ import { useCallback, useRef, useState } from "react";
 
 import { RateLimitError } from "@/lib/errors";
 import { streamQuery, type StreamHandlers } from "@/lib/api/query";
-import type { Citation, SSEStreamEvent } from "@/lib/types";
+import type { AnswerVerification, Citation, SSEStreamEvent } from "@/lib/types";
 
 export interface QueryStreamState {
   queryId: string | null;
   answer: string;
   grounded: boolean | null;
   contextTruncated: boolean | null;
+  verification: AnswerVerification | null;
   citations: Citation[];
   inFlight: boolean;
   completed: boolean;
@@ -29,6 +30,7 @@ export interface QueryStreamOutcome {
   answer: string;
   grounded: boolean | null;
   contextTruncated: boolean | null;
+  verification: AnswerVerification | null;
   citations: Citation[];
   completed: boolean;
   cacheHit: boolean | null;
@@ -46,6 +48,7 @@ const initialState: QueryStreamState = {
   answer: "",
   grounded: null,
   contextTruncated: null,
+  verification: null,
   citations: [],
   inFlight: false,
   completed: false,
@@ -75,6 +78,7 @@ export function useQueryStream(): UseQueryStreamReturn {
         answer: "",
         grounded: null,
         contextTruncated: null,
+        verification: null,
         citations: [],
         inFlight: true,
         completed: false,
@@ -88,6 +92,7 @@ export function useQueryStream(): UseQueryStreamReturn {
         answer: "",
         grounded: null,
         contextTruncated: null,
+        verification: null,
         citations: [],
         completed: false,
         cacheHit: null,
@@ -107,11 +112,13 @@ export function useQueryStream(): UseQueryStreamReturn {
             outcome.answer += event.answer;
             outcome.grounded = event.grounded;
             outcome.contextTruncated = event.context_truncated;
+            outcome.verification = event.verification ?? null;
             setState((prev) => ({
               ...prev,
               answer: prev.answer + event.answer,
               grounded: event.grounded,
               contextTruncated: event.context_truncated,
+              verification: event.verification ?? null,
             }));
             break;
           case "citations":

@@ -13,18 +13,22 @@ pycache/
 
 # Distribution / packaging
 .Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
+/build/
+/backend/build/
+/develop-eggs/
+/dist/
+/backend/dist/
+/downloads/
+/eggs/
+/.eggs/
+# Anchored to the repository root on purpose: an unanchored `lib/` also
+# ignored frontend/src/lib/, so the frontend's API client never reached git.
+/lib/
+/lib64/
+/parts/
+/sdist/
+/var/
+/wheels/
 share/python-wheels/
 *.egg-info/
 .installed.cfg
@@ -78,20 +82,30 @@ venv.bak/
 # TenantMind - Application runtime
 # ============================================================
 
-# Uploaded document storage (tenant-scoped object storage on local disk)
-storage/
-uploads/
+# Uploaded document storage (tenant-scoped object storage on local disk).
+# Anchored so that the backend/app/storage/ code package is NOT ignored.
+/storage/
+/backend/storage/
+/uploads/
+/backend/uploads/
 
 # Cached ML model weights (embedder + cross-encoder reranker)
 model_cache/
-models/
+# Anchored so that the backend/app/models/ code package is NOT ignored.
+/models/
+/backend/models/
 .cache/huggingface/
 .huggingface/
 
 # Local data / database dumps
 *.sql
 *.dump
-data/
+/data/
+/backend/data/
+
+# Ad-hoc API responses saved while testing by hand (may hold tokens)
+/docD*.json
+/regD*.json
 
 # ============================================================
 # TenantMind - IDE / editor

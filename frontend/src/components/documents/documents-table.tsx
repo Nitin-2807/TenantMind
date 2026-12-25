@@ -44,7 +44,7 @@ function RowActions({
       <Link
         href={`/documents/${document.id}`}
         aria-label={`View ${document.filename}`}
-        className="inline-flex h-8 items-center rounded-lg px-3 text-sm font-medium text-foreground transition-colors hover:bg-background"
+        className="inline-flex h-8 items-center rounded-lg px-3 text-sm font-medium text-primary transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         View
       </Link>
@@ -81,13 +81,22 @@ export function DocumentsTable({ documents, canDelete, onDelete }: DocumentsTabl
           <tbody className="divide-y divide-border">
             {documents.map((document) => (
               <tr key={document.id}>
-                <td className="px-4 py-3">
-                  <span className="block font-medium text-foreground">{document.filename}</span>
+                <td className="max-w-xs px-4 py-3">
+                  <span className="block truncate font-medium text-foreground" title={document.filename}>
+                    {document.filename}
+                  </span>
                   {isRestricted(document) ? (
                     <span className="mt-1 inline-block"><RestrictedBadge /></span>
                   ) : null}
                 </td>
-                <td className="px-4 py-3"><StatusBadge status={document.status} /></td>
+                <td className="px-4 py-3">
+                  <StatusBadge status={document.status} />
+                  {document.status === "failed" && document.error ? (
+                    <span className="mt-1 block max-w-[14rem] truncate text-xs text-danger" title={document.error}>
+                      {document.error}
+                    </span>
+                  ) : null}
+                </td>
                 <td className="px-4 py-3 text-muted">{formatBytes(document.size_bytes)}</td>
                 <td className="px-4 py-3 text-muted">{formatDateTime(document.created_at)}</td>
                 <td className="px-4 py-3">
@@ -112,7 +121,9 @@ export function DocumentsTable({ documents, canDelete, onDelete }: DocumentsTabl
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-foreground">{document.filename}</p>
+                <p className="truncate text-sm font-medium text-foreground" title={document.filename}>
+                  {document.filename}
+                </p>
                 {isRestricted(document) ? (
                   <span className="mt-1 inline-block"><RestrictedBadge /></span>
                 ) : null}

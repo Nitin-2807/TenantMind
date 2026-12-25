@@ -1010,3 +1010,32 @@ def _raise(exception: BaseException):
         raise exception
 
     return transport
+
+
+class TestRetrievalTaskTypesAndWidth:
+    """Chunks and questions use the model's two retrieval modes, at the configured width."""
+
+    def test_chunks_are_embedded_as_documents_at_the_configured_width(self) -> None:
+        transport = RecordingTransport(gemini_response(unit(768)))
+        GeminiEmbeddingProvider(gemini_settings(), transport=transport).embed_texts(["a"])
+
+        [request] = json.loads(body_of(transport.requests[0]))["requests"]
+        assert request["taskType"] == "RETRIEVAL_DOCUMENT"
+        assert request["outputDimensionality"] == 768
+
+    def test_a_question_is_embedded_as_a_query(self) -> None:
+        transport = RecordingTransport(gemini_response(unit(768)))
+        vector = GeminiEmbeddingProvider(
+            gemini_settings(), transport=transport
+        ).embed_query("how much leave?")
+
+        [request] = json.loads(body_of(transport.requests[0]))["requests"]
+        assert request["taskType"] == "RETRIEVAL_QUERY"
+        assert len(vector) == 768
+
+    def test_the_default_model_is_one_google_still_serves(self) -> None:
+        """``text-embedding-004`` was retired; the default must not 404."""
+        from tests.conftest import make_settings
+
+        assert make_settings().embedding_model == "gemini-embedding-001"
+        assert make_settings().llm_model == "gemini-3.5-flash"
