@@ -7,9 +7,11 @@ from typing import Any
 import pytest
 
 from app.rag.generation import (
+    MAX_MODEL_COOLDOWN_SECONDS,
     GenerationError,
     GenerationProvider,
     GenerationProviderUnavailable,
+    ModelCooldowns,
     ResilientGenerationProvider,
 )
 from app.rag.verification import (
@@ -151,3 +153,188 @@ class TestVerdicts:
             question="q", answer="a", evidence="e"
         )
         assert result.verdict is Verdict.NOT_CHECKED
+
+
+def limited(retry_after: float) -> GenerationProviderUnavailable:
+    return GenerationProviderUnavailable("quota", status=429, retry_after=retry_after)
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class TestQuotaCooldown:
+    """A model that names a long delay is skipped, not retried, and remembered."""
+
+    def _provider(
+        self, cooldowns: ModelCooldowns, *providers: GenerationProvider
+    ) -> ResilientGenerationProvider:
+        return ResilientGenerationProvider(
+            list(providers),
+            retries=1,
+            backoff=0.5,
+            sleep=lambda _s: None,
+            cooldowns=cooldowns,
+        )
+
+    def test_a_used_up_quota_hands_over_without_a_retry(self) -> None:
+        main = Scripted("main", limited(16803))
+        small = Scripted("small", "ok")
+        provider = self._provider(ModelCooldowns(FakeClock()), main, small)
+
+        assert ask(provider) == "ok"
+        assert main.calls == 1
+        assert provider.attempts == [("main", 429)]
+
+    def test_the_rate_limited_model_is_skipped_on_the_next_call(self) -> None:
+        cooldowns = ModelCooldowns(FakeClock())
+        main = Scripted("main", limited(16803))
+        small = Scripted("small", "first", "second")
+
+        assert ask(self._provider(cooldowns, main, small)) == "first"
+        second = self._provider(cooldowns, main, small)
+        assert ask(second) == "second"
+        assert main.calls == 1
+        assert second.attempts == [("main", 429)]
+
+    def test_the_cooldown_is_capped_so_the_model_is_probed_again(self) -> None:
+        clock = FakeClock()
+        cooldowns = ModelCooldowns(clock)
+        main = Scripted("main", limited(16803), "main again")
+        small = Scripted("small", "ok")
+
+        assert ask(self._provider(cooldowns, main, small)) == "ok"
+        clock.now += MAX_MODEL_COOLDOWN_SECONDS + 1
+        assert ask(self._provider(cooldowns, main, small)) == "main again"
+
+    def test_a_short_delay_is_waited_out_and_retried(self) -> None:
+        waits: list[float] = []
+        main = Scripted("main", limited(2.0), "answer")
+        provider = ResilientGenerationProvider(
+            [main],
+            retries=1,
+            backoff=0.5,
+            sleep=waits.append,
+            cooldowns=ModelCooldowns(),
+        )
+
+        assert ask(provider) == "answer"
+        assert waits == [2.0]
+
+    def test_every_model_cooling_fails_without_a_request(self) -> None:
+        cooldowns = ModelCooldowns(FakeClock())
+        cooldowns.cool("main", 60)
+        cooldowns.cool("small", 60)
+        main, small = Scripted("main"), Scripted("small")
+
+        with pytest.raises(GenerationProviderUnavailable) as caught:
+            ask(self._provider(cooldowns, main, small))
+        assert caught.value.status == 429
+        assert main.calls == small.calls == 0
+
+    def test_without_cooldowns_nothing_is_remembered(self) -> None:
+        main = Scripted("main", limited(16803), limited(16803))
+        small = Scripted("small", "a", "b")
+        assert ask(resilient(main, small)) == "a"
+        assert ask(resilient(main, small)) == "b"
+        assert main.calls == 2
+
+    def test_a_cooling_checker_leaves_the_answer_unchecked(self) -> None:
+        cooldowns = ModelCooldowns(FakeClock())
+        checker = Scripted("checker", limited(30))
+        verifier = AnswerVerifier(
+            ResilientGenerationProvider([checker], retries=0, cooldowns=cooldowns)
+        )
+
+        assert (
+            verifier.verify(question="q", answer="a", evidence="e").verdict
+            == Verdict.NOT_CHECKED
+        )
+        assert (
+            verifier.verify(question="q", answer="a", evidence="e").verdict
+            == Verdict.NOT_CHECKED
+        )
+        assert checker.calls == 1
+
+
+class TestRetryAfterParsing:
+    def _error(
+        self, body: dict[str, Any], headers: dict[str, str] | None = None
+    ) -> Any:
+        import io
+        import json
+        import urllib.error
+        from email.message import Message
+
+        msg: Message = Message()
+        for key, value in (headers or {}).items():
+            msg[key] = value
+        return urllib.error.HTTPError(
+            "https://example.test/x",
+            429,
+            "Too Many Requests",
+            msg,
+            io.BytesIO(json.dumps(body).encode()),
+        )
+
+    def _raised(self, error: Any) -> GenerationProviderUnavailable:
+        from app.rag.generation import GeminiGenerationProvider
+        from tests.conftest import make_settings
+
+        def transport(_request: Any, _timeout: float) -> tuple[int, bytes]:
+            raise error
+
+        settings = make_settings(
+            llm_provider="gemini", llm_model="m", gemini_api_key="k" * 20
+        )
+        with pytest.raises(GenerationProviderUnavailable) as caught:
+            GeminiGenerationProvider(settings, transport=transport).generate(
+                instructions="i", question="q", evidence="e"
+            )
+        return caught.value
+
+    def test_google_retry_info_is_read(self) -> None:
+        body = {
+            "error": {
+                "code": 429,
+                "message": "quota",
+                "details": [
+                    {"@type": "type.googleapis.com/google.rpc.Help"},
+                    {
+                        "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                        "retryDelay": "16803s",
+                    },
+                ],
+            }
+        }
+        assert self._raised(self._error(body)).retry_after == 16803.0
+
+    def test_fractional_delay(self) -> None:
+        body = {
+            "error": {
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                        "retryDelay": "3.5s",
+                    }
+                ]
+            }
+        }
+        assert self._raised(self._error(body)).retry_after == 3.5
+
+    def test_retry_after_header(self) -> None:
+        assert (
+            self._raised(
+                self._error({"error": {"message": "x"}}, {"Retry-After": "42"})
+            ).retry_after
+            == 42.0
+        )
+
+    def test_no_delay_named(self) -> None:
+        assert (
+            self._raised(self._error({"error": {"message": "x"}})).retry_after is None
+        )

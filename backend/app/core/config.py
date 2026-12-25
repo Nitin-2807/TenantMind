@@ -267,8 +267,10 @@ class Settings(BaseSettings):
     #: Ask a second, smaller model whether each generated answer is supported by
     #: the excerpts it cites. One extra model call per answered question.
     answer_verification_enabled: bool = True
-    #: The model that checks answers. Smaller and cheaper than ``llm_model``.
-    answer_verification_model: str = "gemini-3.5-flash-lite"
+    #: The model that checks answers. Smaller and cheaper than ``llm_model``, and
+    #: deliberately not ``llm_fallback_model``: Google's quotas are per model, so a
+    #: checker on the fallback model spends half the fallback's per-minute quota.
+    answer_verification_model: str = "gemini-3.1-flash-lite"
     #: What happens to an answer the checker says is *not* supported:
     #: ``flag`` returns it with ``verification="unsupported"`` so the UI can warn;
     #: ``block`` replaces it with a fixed sentence that points to the sources.
