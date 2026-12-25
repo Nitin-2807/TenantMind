@@ -153,6 +153,34 @@ class TestClientAddress:
     def test_no_peer_is_one_shared_bucket(self) -> None:
         assert resolve_client_address(None, None, []) == "unknown"
 
+    def test_a_network_entry_trusts_a_container_address(self) -> None:
+        """Docker gives the Next.js container a new address each time it is recreated."""
+        trusted = ["127.0.0.1", "172.16.0.0/12"]
+        assert resolve_client_address("172.18.0.5", "198.51.100.7", trusted) == "198.51.100.7"
+        assert resolve_client_address("172.18.0.5", None, trusted) is None
+
+    def test_a_network_entry_skips_hops_inside_it(self) -> None:
+        assert (
+            resolve_client_address(
+                "10.1.2.3", "198.51.100.7, 10.1.9.9", ["10.0.0.0/8"]
+            )
+            == "198.51.100.7"
+        )
+
+    def test_an_address_outside_the_network_is_not_trusted(self) -> None:
+        assert (
+            resolve_client_address("192.168.1.4", "198.51.100.7", ["172.16.0.0/12"])
+            == "192.168.1.4"
+        )
+
+    def test_an_ipv6_network_entry(self) -> None:
+        assert resolve_client_address("fd00::5", "2001:db8::1", ["fd00::/8"]) == "2001:db8::1"
+
+    def test_a_non_address_entry_is_still_matched_exactly(self) -> None:
+        assert resolve_client_address("testclient", "198.51.100.7", ["testclient"]) == (
+            "198.51.100.7"
+        )
+
 
 class TestLoginEndpoint:
     @pytest.fixture

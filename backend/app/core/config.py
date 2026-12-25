@@ -404,6 +404,7 @@ class Settings(BaseSettings):
     #: removes client-written forwarding headers unless ``TRUST_FORWARDED_FOR=true``
     #: is set on it (see ``frontend/src/proxy.ts``). Add every other hop between
     #: the client and the API, such as a load balancer or a Next.js container.
+    #: Entries may be CIDR networks (``172.16.0.0/12``) for container addresses.
     login_trusted_proxies: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["127.0.0.1", "::1"]
     )

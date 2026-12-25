@@ -77,8 +77,13 @@ def resolve_client_address(
       answer is ``None``. Counting that request against the proxy's own address
       would put every visitor in one bucket, so a handful of bad sign-ins could
       lock everyone out; the per-account limit still applies.
+
+    An entry may be a single address or a network in CIDR form
+    (``172.16.0.0/12``), because a container's address changes when it is
+    recreated. A peer that is not listed is counted under its own address — so a
+    Next.js container missing from the list puts every visitor in one bucket.
     """
-    trusted = {proxy.strip() for proxy in trusted_proxies if proxy.strip()}
+    trusted = _TrustedProxies(trusted_proxies)
     address = peer or UNKNOWN_CLIENT
     if address not in trusted:
         return address
@@ -90,6 +95,34 @@ def resolve_client_address(
         except ValueError:
             return None
     return None
+
+
+class _TrustedProxies:
+    """Membership test for listed proxies: exact strings, addresses and networks."""
+
+    def __init__(self, entries: Iterable[str]) -> None:
+        self._exact: set[str] = set()
+        self._networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        for entry in entries:
+            entry = entry.strip()
+            if not entry:
+                continue
+            self._exact.add(entry)
+            try:
+                self._networks.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                continue  # not an address; still matched as an exact string
+
+    def __contains__(self, value: object) -> bool:
+        if not isinstance(value, str):
+            return False
+        if value in self._exact:
+            return True
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError:
+            return False
+        return any(address in network for network in self._networks)
 
 
 @dataclass(frozen=True)
