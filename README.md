@@ -45,7 +45,7 @@ It is not a document chatbot. It is a production-oriented backend exercise in se
 - **Feedback** — up/down per query, included in admin analytics
 - **Admin usage dashboard** — total queries, answered/failed, cache hit rate, feedback breakdown
 - **Admin document status** — per-document status management
-- **Docker deployment** — PostgreSQL, Redis, Qdrant via compose
+- **Docker deployment** — one-server production stack (`deploy/docker-compose.yml`) with Caddy HTTPS, plus test databases via the root compose file
 
 ## Architecture
 
@@ -184,7 +184,8 @@ Frontend
 │   ├── package.json
 │   ├── next.config.ts
 │   └── vitest.config.ts
-├── docker-compose.yml     # PostgreSQL, Redis, Qdrant
+├── deploy/                # Production compose file, Caddyfile, backup/restore
+├── docker-compose.yml     # PostgreSQL, Redis, Qdrant (tests only)
 ├── .env.example           # Configuration template
 ├── .env                   # Local env (gitignored)
 ├── .gitignore
@@ -259,6 +260,22 @@ cd backend
 # 9. Start web client (from frontend/)
 cd ../frontend && npm run dev
 ```
+
+## Deployment
+
+`deploy/docker-compose.yml` runs the whole app on one server: Caddy (automatic
+HTTPS), the Next.js frontend, the API, the Celery worker, a reconciler for
+stuck uploads, PostgreSQL, Redis and Qdrant. The images build on amd64 and arm64.
+
+```bash
+cd deploy
+cp .env.example .env      # fill in the secrets and GEMINI_API_KEY
+docker compose up -d --build
+```
+
+[docs/DEPLOY_ORACLE.md](docs/DEPLOY_ORACLE.md) is a step-by-step guide to
+running it for free on an Oracle Cloud Always Free Arm server, including
+firewall setup, a free domain, updates and backups.
 
 Open http://localhost:3000
 
@@ -353,7 +370,7 @@ An evaluation package exists at `backend/evaluation/` with:
 
 ## Future Improvements
 
-- Production deployment (Kubernetes, secrets management, TLS, observability)
+- Multi-server deployment (Kubernetes, secrets management, observability)
 - SSO/SAML/OIDC integration
 - Multi-region Qdrant/Redis/PostgreSQL replication
 - Billing/metering per tenant

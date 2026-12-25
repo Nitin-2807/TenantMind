@@ -1,0 +1,13 @@
+# Only the application, its migrations and its requirements go into the image.
+**/__pycache__
+**/*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+tests/
+evaluation/
+storage/
+uploads/
+.env
+.env.*
+*.log

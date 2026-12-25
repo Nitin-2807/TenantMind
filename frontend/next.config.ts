@@ -20,11 +20,14 @@ import type { NextConfig } from "next";
  *   only behind a reverse proxy that writes the header itself).
  * - `NEXT_PUBLIC_API_BASE_URL` (optional, read by the API client) lets a
  *   deployment point the client at a full backend URL instead of the proxy.
+ * - `NEXT_OUTPUT=standalone` (set by `frontend/Dockerfile`) builds a
+ *   self-contained `server.js` for the container image. Without it the build
+ *   is the usual one that `next start` serves.
  */
 const backendUrl = process.env.BACKEND_URL ?? "http://localhost:8000";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  output: process.env.NEXT_OUTPUT === "standalone" ? "standalone" : undefined,
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

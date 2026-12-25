@@ -1,0 +1,27 @@
+# TenantMind reverse proxy.
+#
+# SITE_ADDRESS comes from deploy/.env:
+#   a domain name, e.g. tenantmind.duckdns.org
+#       Caddy gets a free Let's Encrypt certificate for it, renews it, and
+#       redirects http:// to https://. The domain must already point at this
+#       server and ports 80 and 443 must be open.
+#   :80
+#       plain HTTP on the server's IP address, with no certificate. Passwords
+#       then cross the internet unencrypted, so use this only to try things.
+#
+# Caddy replaces any X-Forwarded-For header a visitor sends with the address it
+# really sees, which the web and API containers then use for the per-address
+# sign-in limit.
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+	}
+
+	reverse_proxy web:3000
+}

@@ -152,3 +152,6 @@ desktop.ini
 
 *.log
 logs/
+
+# Production deployment backups (deploy/backup.sh)
+/deploy/backups/

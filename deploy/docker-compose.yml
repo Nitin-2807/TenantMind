@@ -1,0 +1,271 @@
+# TenantMind — production stack on one server
+# ============================================================
+# Runs the whole application with Docker Compose:
+#
+#   caddy       reverse proxy on ports 80/443, automatic HTTPS
+#   web         Next.js frontend (forwards /api/v1 to the API)
+#   api         FastAPI backend
+#   worker      Celery worker that ingests uploaded documents
+#   reconciler  re-queues uploads a crashed worker left unfinished
+#   migrate     applies database migrations, then exits
+#   postgres    PostgreSQL 16
+#   redis       Redis 7 (Celery broker, rate limits, answer cache)
+#   qdrant      Qdrant vector database
+#
+# Only Caddy publishes ports. Every other service is reachable only on the
+# private `tenantmind` network.
+#
+# USAGE (from this deploy/ folder; see docs/DEPLOY_ORACLE.md for the full guide)
+#   cp .env.example .env        # then fill in the secrets
+#   docker compose up -d --build
+#   docker compose ps
+#   docker compose logs -f api worker
+#
+# This file is separate from the repository-root docker-compose.yml, which
+# starts disposable test databases and must never hold real data.
+
+name: tenantmind-prod
+
+# One backend image serves the API, the worker, the reconciler and the
+# migration job. Only `api` builds it, so the build runs once; the others use
+# the image it produced and never try to pull it from a registry.
+x-backend-image: &backend-image
+  image: tenantmind-backend:latest
+  pull_policy: never
+
+# Settings shared by every container that runs backend code. Values come from
+# deploy/.env; the ones that describe this compose file itself are fixed here.
+x-backend-env: &backend-env
+  APP_ENV: production
+  DEBUG: "false"
+  DATABASE_URL: postgresql+psycopg://tenantmind:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}@postgres:5432/tenantmind
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in deploy/.env}@redis:6379/0
+  QDRANT_URL: http://qdrant:6333
+  QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in deploy/.env}
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in deploy/.env}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  LLM_MODEL: ${LLM_MODEL:-gemini-3.5-flash}
+  LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-gemini-3.5-flash-lite}
+  ANSWER_VERIFICATION_ENABLED: ${ANSWER_VERIFICATION_ENABLED:-true}
+  ANSWER_VERIFICATION_MODEL: ${ANSWER_VERIFICATION_MODEL:-gemini-3.5-flash-lite}
+  RERANK_ENABLED: ${INSTALL_RERANK:-false}
+  MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-10}
+  RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
+  # Uploads are written by the API and read by the worker from this one volume.
+  STORAGE_ROOT: /data/storage
+  # The web container, which is the only client of the API. It is given a
+  # fixed address on the network below, so the API can believe the
+  # X-Forwarded-For header it sends and nobody else's.
+  LOGIN_TRUSTED_PROXIES: 172.30.0.10
+  # A document still "processing" after this long is treated as abandoned by
+  # a crashed worker and queued again by the reconciler.
+  INGESTION_STALE_THRESHOLD_SECONDS: ${INGESTION_STALE_THRESHOLD_SECONDS:-900}
+
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      # A domain name (e.g. tenantmind.duckdns.org) gets a free HTTPS
+      # certificate automatically. ":80" serves plain HTTP on the server's IP.
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - tenantmind
+
+  web:
+    image: tenantmind-web:latest
+    build:
+      context: ../frontend
+      args:
+        BACKEND_URL: http://api:8000
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      # Caddy, in front of this server, writes X-Forwarded-For from the real
+      # connection, so the header is kept and passed on to the API.
+      TRUST_FORWARDED_FOR: "true"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      tenantmind:
+        ipv4_address: 172.30.0.10
+
+  api:
+    image: tenantmind-backend:latest
+    build:
+      context: ../backend
+      args:
+        INSTALL_RERANK: ${INSTALL_RERANK:-false}
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    environment:
+      <<: *backend-env
+      WEB_CONCURRENCY: ${API_WORKERS:-2}
+    volumes:
+      - storage:/data/storage
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - tenantmind
+
+  worker:
+    <<: *backend-image
+    restart: unless-stopped
+    command:
+      - celery
+      - -A
+      - app.workers.celery_app
+      - worker
+      - -I
+      - app.workers.ingestion
+      - --loglevel=INFO
+      - --concurrency=${WORKER_CONCURRENCY:-2}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    environment:
+      <<: *backend-env
+    volumes:
+      - storage:/data/storage
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping --destination celery@$$HOSTNAME --timeout 10 > /dev/null"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 30s
+    networks:
+      - tenantmind
+
+  reconciler:
+    <<: *backend-image
+    restart: unless-stopped
+    # Every 10 minutes, queue again any upload that has been "processing" for
+    # longer than INGESTION_STALE_THRESHOLD_SECONDS (a worker crashed or was
+    # restarted while working on it).
+    command: ["sh", "-c", "while true; do python -m app.workers.reconcile; sleep 600; done"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *backend-env
+    networks:
+      - tenantmind
+
+  migrate:
+    <<: *backend-image
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *backend-env
+    networks:
+      - tenantmind
+
+  postgres:
+    image: postgres:16.15-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: tenantmind
+      POSTGRES_USER: tenantmind
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tenantmind -d tenantmind"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - tenantmind
+
+  redis:
+    image: redis:7.4.11-bookworm
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD in deploy/.env}
+      # Keep queued uploads and rate-limit counters across a restart.
+      - --appendonly
+      - "yes"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    networks:
+      - tenantmind
+
+  qdrant:
+    image: qdrant/qdrant:v1.19.1
+    restart: unless-stopped
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in deploy/.env}
+    volumes:
+      - qdrantdata:/qdrant/storage
+      - qdrantsnapshots:/qdrant/snapshots
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    networks:
+      - tenantmind
+
+networks:
+  tenantmind:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  pgdata:
+  redisdata:
+  qdrantdata:
+  qdrantsnapshots:
+  storage:
+  caddy_data:
+  caddy_config:
