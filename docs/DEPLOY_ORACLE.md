@@ -218,6 +218,10 @@ The loop fills the four secrets with random values. In the editor, set:
 
 Save with **Ctrl+O**, **Enter**, then exit with **Ctrl+X**.
 
+Every other setting (Gemini model names, upload size, rate limits) keeps the
+app's default unless you add it to `deploy/.env`; the end of that file shows
+how. After changing `deploy/.env`, run `docker compose up -d` to apply it.
+
 `deploy/.env` holds your secrets. Git ignores it; never commit it or paste
 it anywhere. Keep a copy somewhere safe (a password manager is ideal), so a
 replacement server can use the same settings.

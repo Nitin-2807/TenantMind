@@ -32,9 +32,13 @@ name: tenantmind-prod
 x-backend-image: &backend-image
   image: tenantmind-backend:latest
   pull_policy: never
+  env_file: .env
 
-# Settings shared by every container that runs backend code. Values come from
-# deploy/.env; the ones that describe this compose file itself are fixed here.
+# Settings for every container that runs backend code. Each backend container
+# also reads deploy/.env (env_file), so any setting from the repository's
+# .env.example, such as LLM_MODEL, can be added there; settings left out keep
+# the code's defaults. The values below are fixed by this file and win over
+# deploy/.env.
 x-backend-env: &backend-env
   APP_ENV: production
   DEBUG: "false"
@@ -43,14 +47,7 @@ x-backend-env: &backend-env
   QDRANT_URL: http://qdrant:6333
   QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in deploy/.env}
   JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in deploy/.env}
-  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-  LLM_MODEL: ${LLM_MODEL:-gemini-3.5-flash}
-  LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-gemini-3.5-flash-lite}
-  ANSWER_VERIFICATION_ENABLED: ${ANSWER_VERIFICATION_ENABLED:-true}
-  ANSWER_VERIFICATION_MODEL: ${ANSWER_VERIFICATION_MODEL:-gemini-3.5-flash-lite}
   RERANK_ENABLED: ${INSTALL_RERANK:-false}
-  MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-10}
-  RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
   # Uploads are written by the API and read by the worker from this one volume.
   STORAGE_ROOT: /data/storage
   # The web container, which is the only client of the API. It is given a
@@ -109,6 +106,7 @@ services:
 
   api:
     image: tenantmind-backend:latest
+    env_file: .env
     build:
       context: ../backend
       args:
