@@ -232,6 +232,15 @@ celery==5.6.3
 # visible instead of leaving the next person to rediscover it.
 redis==6.4.0
 
+# packaging — needed by kombu's Redis transport at import time.
+#
+# kombu 5.7.0 (what celery 5.6.3 now resolves to) imports
+# `packaging.version` in kombu/transport/redis.py but no longer declares
+# `packaging` as a dependency. In a development virtualenv it arrives with
+# pytest and nobody notices; in a clean production image the Celery worker
+# dies at start with `ModuleNotFoundError: No module named 'packaging'`.
+packaging==26.4
+
 
 # -----------------------------------------------------------------
 # Deferred runtime dependencies — DO NOT ADD YET
