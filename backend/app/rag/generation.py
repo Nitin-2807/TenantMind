@@ -97,6 +97,8 @@ surprise as a programming bug.
 from __future__ import annotations
 
 import json
+import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -196,11 +198,21 @@ class GenerationProviderUnavailable(GenerationError):
             response arrived (timeout, unreachable, no credential). Read by
             :class:`ResilientGenerationProvider` to decide between retrying,
             falling back to another model, and giving up.
+        retry_after: seconds the provider asked us to wait before trying this
+            model again (Google's ``RetryInfo.retryDelay`` or a ``Retry-After``
+            header), or ``None`` when it named no delay.
     """
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
 
 
 #: Statuses worth trying again on the same model: rate limits and server faults.
@@ -209,6 +221,58 @@ RETRYABLE_STATUSES: Final[frozenset[int]] = frozenset({408, 429, 500, 502, 503, 
 #: Statuses where a *different* model may still work: the above, plus 404, which is
 #: what Google returns for a model it has retired.
 FALLBACK_STATUSES: Final[frozenset[int]] = RETRYABLE_STATUSES | {404}
+
+#: The longest provider-requested delay worth waiting out inline before retrying the
+#: same model. Google answers a used-up *daily* quota with a delay of hours and a
+#: per-minute limit with tens of seconds; waiting either out would hold the user's
+#: request open, so a longer delay hands over to the next model at once instead.
+MAX_INLINE_RETRY_WAIT_SECONDS: Final[float] = 5.0
+
+#: Upper bound on how long a rate-limited model is skipped. A model that reported
+#: "retry in 4h40m" is probed again after this, so a quota reset or a billing upgrade
+#: is picked up without a restart, at the cost of one request per interval.
+MAX_MODEL_COOLDOWN_SECONDS: Final[float] = 300.0
+
+_RETRY_DELAY = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s*$")
+
+
+class ModelCooldowns:
+    """Process-wide memory of models that asked us to back off.
+
+    Providers are built per request, so the knowledge that a model's quota is used up
+    has to live outside them. Without it every question spent two calls (and a backoff
+    sleep) on a model that had already said "retry in four hours" before falling back.
+    Thread-safe; per process, which is enough — each worker learns on its own first
+    rate-limited call.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._until: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def cooling(self, model: str) -> bool:
+        with self._lock:
+            until = self._until.get(model)
+            if until is None:
+                return False
+            if self._clock() >= until:
+                del self._until[model]
+                return False
+            return True
+
+    def cool(self, model: str, seconds: float) -> None:
+        seconds = min(max(0.0, seconds), MAX_MODEL_COOLDOWN_SECONDS)
+        with self._lock:
+            self._until[model] = self._clock() + seconds
+
+    def clear(self) -> None:
+        with self._lock:
+            self._until.clear()
+
+
+#: The cooldowns the application shares between requests (generation and verifier).
+MODEL_COOLDOWNS: Final[ModelCooldowns] = ModelCooldowns()
 
 
 @dataclass(frozen=True, slots=True)
@@ -482,10 +546,11 @@ class GeminiGenerationProvider(GenerationProvider):
             # below; the URL is not, because the URL is what a traceback prints and
             # what a proxy logs, and the key is the one thing that must never be in
             # either.
+            body = exc.read()
             raise GenerationProviderUnavailable(
-                f"the generation provider answered {exc.code}: "
-                f"{self._reason(exc.read())}",
+                f"the generation provider answered {exc.code}: {self._reason(body)}",
                 status=exc.code,
+                retry_after=_retry_after_seconds(body, exc.headers),
             ) from exc
         except urllib.error.URLError as exc:
             # A timeout reaches us two different ways depending on where it happens:
@@ -532,6 +597,11 @@ class ResilientGenerationProvider(GenerationProvider):
        is tried the same way.
     3. Anything else (a bad request, a refused key, an unusable answer) is raised
        at once: another attempt or another model would fail the same way.
+    4. When the provider names a delay longer than
+       :data:`MAX_INLINE_RETRY_WAIT_SECONDS` (a used-up daily quota, a per-minute
+       limit), the model is not retried: with ``cooldowns`` it is skipped for that
+       delay (capped at :data:`MAX_MODEL_COOLDOWN_SECONDS`) on later calls too, and
+       the next model is tried at once.
 
     The last failure is raised if every model fails, so the query layer still
     answers with its documented ``503``.
@@ -548,6 +618,7 @@ class ResilientGenerationProvider(GenerationProvider):
         retries: int = 1,
         backoff: float = 1.0,
         sleep: Callable[[float], None] = time.sleep,
+        cooldowns: ModelCooldowns | None = None,
     ) -> None:
         if not providers:
             raise ValueError("at least one provider is required")
@@ -555,6 +626,7 @@ class ResilientGenerationProvider(GenerationProvider):
         self._retries = max(0, retries)
         self._backoff = max(0.0, backoff)
         self._sleep = sleep
+        self._cooldowns = cooldowns
         #: The model that produced the most recent answer, for logs.
         self.last_model: str | None = None
         #: ``(model, status)`` for each failed attempt of the most recent call.
@@ -573,6 +645,16 @@ class ResilientGenerationProvider(GenerationProvider):
         self.attempts = []
         self.last_model = None
         for provider in self._providers:
+            cooldowns = self._cooldowns
+            if cooldowns is not None and cooldowns.cooling(provider.model_name):
+                # Asked to back off recently: skip without spending a request.
+                self.attempts.append((provider.model_name, 429))
+                last = GenerationProviderUnavailable(
+                    f"{provider.model_name} is rate-limited; skipped until its "
+                    "requested delay passes",
+                    status=429,
+                )
+                continue
             for attempt in range(self._retries + 1):
                 try:
                     text = provider.generate(
@@ -582,8 +664,15 @@ class ResilientGenerationProvider(GenerationProvider):
                     last = exc
                     self.attempts.append((provider.model_name, exc.status))
                     retryable = exc.status is None or exc.status in RETRYABLE_STATUSES
+                    delay = exc.retry_after
+                    if delay is not None and delay > MAX_INLINE_RETRY_WAIT_SECONDS:
+                        # A used-up quota or a per-minute limit: retrying now fails
+                        # the same way, so remember it and hand over at once.
+                        if cooldowns is not None:
+                            cooldowns.cool(provider.model_name, delay)
+                        break
                     if retryable and attempt < self._retries:
-                        self._sleep(self._backoff * (2**attempt))
+                        self._sleep(max(self._backoff * (2**attempt), delay or 0.0))
                         continue
                     if exc.status is None or exc.status in FALLBACK_STATUSES:
                         break  # next model
@@ -647,11 +736,40 @@ def build_generation_provider(
                 providers,
                 retries=settings.llm_max_retries,
                 backoff=settings.llm_retry_backoff_seconds,
+                cooldowns=MODEL_COOLDOWNS,
             )
         case _:
             raise GenerationError(
                 f"no generation provider is implemented for {settings.llm_provider!r}"
             )
+
+
+def _retry_after_seconds(body: bytes, headers: Any) -> float | None:
+    """The delay a failure response asks for, in seconds, or ``None``.
+
+    Google puts it in the error envelope as ``RetryInfo.retryDelay`` (``"16803s"``,
+    ``"3.5s"``); a ``Retry-After`` header in whole seconds is read as well.
+    """
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError, TypeError):
+        payload = None
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        details = error.get("details") if isinstance(error, dict) else None
+        if isinstance(details, list):
+            for detail in details:
+                if not isinstance(detail, dict):
+                    continue
+                if not str(detail.get("@type", "")).endswith("google.rpc.RetryInfo"):
+                    continue
+                match = _RETRY_DELAY.match(str(detail.get("retryDelay", "")))
+                if match:
+                    return float(match.group(1))
+    header = headers.get("Retry-After") if headers is not None else None
+    if isinstance(header, str) and header.strip().isdigit():
+        return float(header.strip())
+    return None
 
 
 def _urllib_transport(request: urllib.request.Request, timeout: float) -> tuple[int, bytes]:

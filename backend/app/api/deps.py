@@ -74,9 +74,11 @@ from app.rag.embeddings import (
     build_embedding_provider,
 )
 from app.rag.generation import (
+    MODEL_COOLDOWNS,
     GeminiGenerationProvider,
     GenerationProvider,
     GenerationProviderUnavailable,
+    ResilientGenerationProvider,
     build_generation_provider,
 )
 from app.rag.verification import AnswerVerifier
@@ -392,11 +394,20 @@ def get_answer_verifier(app_settings: AppSettings) -> AnswerVerifier | None:
         or not key.get_secret_value().strip()
     ):
         return None
+    # Wrapped only for the shared cooldowns: one attempt, no fallback, but a checker
+    # model that just answered "rate-limited, retry in N seconds" is skipped (verdict
+    # ``not_checked``) instead of being called again on every answer.
     return AnswerVerifier(
-        GeminiGenerationProvider(
-            app_settings.model_copy(
-                update={"llm_model": app_settings.answer_verification_model}
-            )
+        ResilientGenerationProvider(
+            [
+                GeminiGenerationProvider(
+                    app_settings.model_copy(
+                        update={"llm_model": app_settings.answer_verification_model}
+                    )
+                )
+            ],
+            retries=0,
+            cooldowns=MODEL_COOLDOWNS,
         )
     )
 
