@@ -11,6 +11,8 @@ interface MessageBubbleProps {
   grounded?: boolean | null;
   contextTruncated?: boolean | null;
   verification?: AnswerVerification | null;
+  /** Why the answer may be weaker than usual (keyword-only search); null otherwise. */
+  retrievalNotice?: string | null;
   citations?: Citation[];
   queryId?: string | null;
   completed?: boolean;
@@ -27,6 +29,7 @@ export function MessageBubble({
   grounded,
   contextTruncated,
   verification = null,
+  retrievalNotice = null,
   citations = [],
   queryId,
   completed = false,
@@ -62,6 +65,14 @@ export function MessageBubble({
           </div>
         ) : (
           <>
+            {retrievalNotice && (
+              <div
+                role="note"
+                className="mb-2 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning"
+              >
+                {retrievalNotice}
+              </div>
+            )}
             {grounded === false && (
               <div className="mb-2 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning">
                 We couldn&apos;t find documents matching this question. Try rephrasing, or

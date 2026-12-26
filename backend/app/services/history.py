@@ -91,6 +91,7 @@ def record_query(
         answer=answer.answer,
         grounded=answer.grounded,
         context_truncated=answer.context_truncated,
+        retrieval_mode=answer.retrieval_mode,
         cache_hit=cache_hit,
         status=status,
         error_kind=error_kind,

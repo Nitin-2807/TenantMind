@@ -680,8 +680,11 @@ class TestRetrievalFailures:
         with pytest.raises(RetrievalFailedError) as caught:
             world.answer()
         assert SECRET_TEXT not in str(caught.value)
+        # The keyword fallback is tried and fails too here (SQLite has no
+        # full-text search), and its message names the question in no form either.
         assert str(caught.value) == (
-            "the question could not be turned into a query vector"
+            "the question could not be turned into a query vector, and keyword "
+            "search failed as well"
         )
 
     def test_an_embedding_failure_message_is_not_logged_verbatim(
@@ -1385,6 +1388,7 @@ class TestTheInjectionBoundary:
             "grounded",
             "context_truncated",
             "verification",
+            "retrieval_mode",
         }
         assert result.answer == "A grounded answer.", (
             "the provider's answer was not used verbatim, which is what a successful "

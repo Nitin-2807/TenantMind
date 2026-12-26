@@ -583,11 +583,12 @@ class TestTheRequestContract:
 class TestTheResponseContract:
     """The shape, asserted against the served document rather than one response."""
 
-    def test_the_response_carries_exactly_seven_fields(
+    def test_the_response_carries_exactly_nine_fields(
         self, openapi: dict[str, Any]
     ) -> None:
-        """The five answer fields, ``id`` (the history row feedback is sent to), and
-        ``verification`` (the second model's verdict on the answer)."""
+        """The five answer fields, ``id`` (the history row feedback is sent to),
+        ``verification`` (the second model's verdict on the answer), and
+        ``retrieval_mode`` / ``retrieval_notice`` (keyword-only answers)."""
         properties = openapi["components"]["schemas"]["QueryResponse"]["properties"]
 
         assert set(properties) == {
@@ -598,6 +599,8 @@ class TestTheResponseContract:
             "grounded",
             "context_truncated",
             "verification",
+            "retrieval_mode",
+            "retrieval_notice",
         }
 
     def test_a_citation_carries_exactly_the_four_provenance_fields(
@@ -1164,6 +1167,8 @@ class TestInjectionOverHttp:
             "grounded",
             "context_truncated",
             "verification",
+            "retrieval_mode",
+            "retrieval_notice",
         }
 
     def test_a_hostile_question_is_just_a_question(self, world: World) -> None:
@@ -1267,3 +1272,108 @@ class TestMissingProviderKey:
 
         assert response.status_code == 200
         assert response.json()["answer"] == NO_CONTEXT_ANSWER
+
+
+class TestKeywordOnlyOverHttp:
+    """An embedding outage answers from keyword search and says so (SQLite has no
+    full-text search, so the keyword search is replaced by one that returns a
+    candidate for the test's document; PostgreSQL runs the real one in
+    ``tests/test_postgres_integration.py``)."""
+
+    @pytest.fixture
+    def keyword_world(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> World:
+        from app.rag.bm25 import BM25Candidate
+
+        document = world.make_document()
+        world.embeddings.raise_with = EmbeddingError("embedding service is down")
+
+        def fake_bm25(session: Any, identity: Any, question: str, limit: int = 20) -> Any:
+            if identity.tenant_id != document.tenant_id:
+                return []
+            return [
+                BM25Candidate(
+                    document_id=document.id,
+                    filename=document.filename,
+                    chunk_index=0,
+                    page=None,
+                    text="Staff accrue twenty days of annual leave.",
+                    score=0.5,
+                )
+            ]
+
+        monkeypatch.setattr("app.services.query.bm25_search", fake_bm25)
+        return world
+
+    def test_the_answer_says_it_came_from_keyword_search(
+        self, keyword_world: World
+    ) -> None:
+        from app.services.query import KEYWORD_ONLY_NOTICE
+
+        response = keyword_world.ask()
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["grounded"] is True
+        assert body["retrieval_mode"] == "keyword_only"
+        assert body["retrieval_notice"] == KEYWORD_ONLY_NOTICE
+        assert [c["filename"] for c in body["citations"]] == ["handbook.txt"]
+
+    def test_a_keyword_only_answer_is_not_cached(self, keyword_world: World) -> None:
+        keyword_world.ask()
+        keyword_world.ask()
+
+        assert len(keyword_world.generation.calls) == 2
+
+    def test_history_and_audit_record_keyword_only(self, keyword_world: World) -> None:
+        from app.models.audit_log import AuditLog
+        from app.services.query import KEYWORD_ONLY_NOTICE
+
+        keyword_world.ask()
+
+        history = keyword_world.client.get(
+            "/api/v1/query/history", headers=credentials(keyword_world.token_admin)
+        )
+        assert history.status_code == 200
+        (item,) = history.json()["items"]
+        assert item["retrieval_mode"] == "keyword_only"
+        assert item["retrieval_notice"] == KEYWORD_ONLY_NOTICE
+
+        keyword_world.session.expire_all()
+        audits = keyword_world.session.scalars(
+            select(AuditLog).where(AuditLog.action == "query.requested")
+        ).all()
+        assert [a.details for a in audits] == [
+            {"cache_hit": False, "retrieval_mode": "keyword_only"}
+        ]
+
+    def test_a_normal_answer_is_standard_with_no_notice(self, world: World) -> None:
+        document = world.make_document()
+        world.store.points = [world.chunk(document)]
+
+        body = world.ask().json()
+
+        assert body["retrieval_mode"] == "standard"
+        assert body["retrieval_notice"] is None
+
+    def test_the_stream_carries_the_notice(self, keyword_world: World) -> None:
+        import json
+
+        from app.services.query import KEYWORD_ONLY_NOTICE
+
+        response = keyword_world.client.post(
+            "/api/v1/query/stream",
+            json={"question": "How much annual leave do we get?"},
+            headers=credentials(keyword_world.token_admin),
+        )
+        assert response.status_code == 200
+        answers = [
+            json.loads(line.removeprefix("data: "))
+            for block in response.text.split("\n\n")
+            if block.startswith("event: answer")
+            for line in block.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert [a["retrieval_mode"] for a in answers] == ["keyword_only"]
+        assert answers[0]["retrieval_notice"] == KEYWORD_ONLY_NOTICE

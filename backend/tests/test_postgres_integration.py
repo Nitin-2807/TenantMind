@@ -3489,6 +3489,204 @@ class TestKeywordSearchOnPostgres:
         assert pg_session.scalar(text("SELECT count(*) FROM users")) == 1
 
 
+class _DownEmbeddings(EmbeddingProvider):
+    """An embedding service that is not responding."""
+
+    @property
+    def dimensions(self) -> int:
+        return 768
+
+    @property
+    def model_name(self) -> str:
+        return "down-embedding-model"
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        raise EmbeddingError("the embedding provider could not be reached")
+
+    def embed_query(self, text: str) -> list[float]:
+        raise EmbeddingError("the embedding provider could not be reached")
+
+
+class _UntouchableStore:
+    """Vector search must not be reached when the question has no vector."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"the vector store was used ({name})")
+
+
+@requires_pg
+class TestKeywordOnlyFallbackOnPostgres:
+    """When embedding fails, answers come from real PostgreSQL keyword search."""
+
+    def _ready(
+        self,
+        pg_session: Session,
+        identity: Any,
+        storage: LocalFileStore,
+        text_: str,
+        *,
+        filename: str = "handbook.txt",
+        allowed_roles: Sequence[UserRole] | None = None,
+    ) -> Document:
+        from app.models.document import DocumentChunk
+
+        stored = _stored_document(
+            pg_session,
+            identity,
+            storage,
+            filename=filename,
+            content=build_txt(text_),
+            allowed_roles=allowed_roles,
+        )
+        document = require(pg_session.get(Document, stored.id))
+        document.status = DocumentStatus.READY
+        pg_session.add(
+            DocumentChunk(
+                document_id=document.id,
+                tenant_id=document.tenant_id,
+                chunk_index=0,
+                page=None,
+                text=text_,
+                search_vector=text_,
+            )
+        )
+        pg_session.commit()
+        return document
+
+    def _ask(
+        self, pg_session: Session, pg_settings: Settings, identity: Any, question: str
+    ) -> Any:
+        from app.services.query import answer_query
+        from tests.generation import FakeGenerationProvider
+
+        generation = FakeGenerationProvider(answer="Twenty-two days [1].")
+        answer = answer_query(
+            session=pg_session,
+            identity=identity,
+            store=_UntouchableStore(),  # type: ignore[arg-type]
+            embedding_provider=_DownEmbeddings(),
+            generation_provider=generation,
+            settings=pg_settings,
+            question=question,
+        )
+        return answer, generation
+
+    def test_an_embedding_outage_still_answers_and_says_why(
+        self, pg_session: Session, pg_settings: Settings, pg_storage: LocalFileStore
+    ) -> None:
+        from app.services.query import KEYWORD_ONLY_NOTICE
+
+        identity = _registered_identity(pg_session, pg_settings)
+        document = self._ready(
+            pg_session, identity, pg_storage,
+            "Staff accrue twenty-two days of annual leave per year.",
+        )
+
+        answer, generation = self._ask(
+            pg_session, pg_settings, identity,
+            "How many days of annual leave do staff get?",
+        )
+
+        assert answer.grounded is True
+        assert answer.answer == "Twenty-two days [1]."
+        assert answer.retrieval_mode == "keyword_only"
+        assert answer.retrieval_notice == KEYWORD_ONLY_NOTICE
+        assert [c.document_id for c in answer.citations] == [document.id]
+        assert "twenty-two days" in generation.calls[0]["evidence"]
+
+    def test_a_restricted_document_is_not_used_for_a_lower_role(
+        self, pg_session: Session, pg_settings: Settings, pg_storage: LocalFileStore
+    ) -> None:
+        import dataclasses
+
+        admin = _registered_identity(pg_session, pg_settings)
+        self._ready(
+            pg_session, admin, pg_storage,
+            "The board approved salary bands for annual leave payouts.",
+            filename="board.txt",
+            allowed_roles=[UserRole.ADMIN],
+        )
+        viewer = dataclasses.replace(admin, role=UserRole.VIEWER)
+
+        answer, generation = self._ask(
+            pg_session, pg_settings, viewer, "annual leave salary bands"
+        )
+
+        assert answer.grounded is False
+        assert answer.citations == ()
+        assert answer.retrieval_mode == "keyword_only"
+        assert generation.calls == []
+
+    def test_another_tenants_documents_are_not_searched(
+        self, pg_session: Session, pg_settings: Settings, pg_storage: LocalFileStore
+    ) -> None:
+        acme = _registered_identity(pg_session, pg_settings, slug="acme")
+        self._ready(
+            pg_session, acme, pg_storage,
+            "Acme staff accrue twenty-two days of annual leave per year.",
+        )
+        globex = _registered_identity(
+            pg_session, pg_settings, slug="globex", email="admin@globex.example.com"
+        )
+
+        answer, generation = self._ask(
+            pg_session, pg_settings, globex, "How many days of annual leave?"
+        )
+
+        assert answer.grounded is False
+        assert generation.calls == []
+
+    def test_with_the_fallback_off_the_query_fails_as_before(
+        self, pg_session: Session, pg_settings: Settings, pg_storage: LocalFileStore
+    ) -> None:
+        from app.services.query import RetrievalFailedError
+
+        identity = _registered_identity(pg_session, pg_settings)
+        self._ready(
+            pg_session, identity, pg_storage,
+            "Staff accrue twenty-two days of annual leave per year.",
+        )
+        settings = pg_settings.model_copy(update={"keyword_fallback_enabled": False})
+
+        with pytest.raises(RetrievalFailedError):
+            self._ask(pg_session, settings, identity, "annual leave days")
+
+    def test_the_history_row_records_keyword_only(
+        self, pg_session: Session, pg_settings: Settings, pg_storage: LocalFileStore
+    ) -> None:
+        from app.models.query_log import QueryLog
+        from app.services.history import record_query
+
+        identity = _registered_identity(pg_session, pg_settings)
+        self._ready(
+            pg_session, identity, pg_storage,
+            "Staff accrue twenty-two days of annual leave per year.",
+        )
+        answer, _ = self._ask(pg_session, pg_settings, identity, "annual leave days")
+
+        log = require(record_query(pg_session, identity, answer))
+        pg_session.commit()
+        pg_session.expire_all()
+
+        stored = require(pg_session.get(QueryLog, log.id))
+        assert stored.retrieval_mode == "keyword_only"
+
+    def test_the_column_refuses_an_unknown_mode(
+        self, pg_session: Session, pg_settings: Settings
+    ) -> None:
+        identity = _registered_identity(pg_session, pg_settings)
+        with pytest.raises(IntegrityError):
+            pg_session.execute(
+                text(
+                    "INSERT INTO query_logs (id, tenant_id, question, answer, "
+                    "retrieval_mode) VALUES (:id, :tenant, 'q', 'a', 'dense_only')"
+                ),
+                {"id": uuid.uuid4(), "tenant": identity.tenant_id},
+            )
+            pg_session.flush()
+        pg_session.rollback()
+
+
 @requires_pg
 class TestDowngrade:
     """The migrations are reversible, verified against real DDL.
@@ -3553,9 +3751,9 @@ class TestDowngrade:
         error.
 
         Phase 2.4 widened the assertion rather than rewriting it, and later
-        phases kept widening it the same way. ``head`` is now revision ``0007``
-        (``audit_logs``), so the newest link is checked one step down — 0007's
-        table gone, everything older intact — and the chain is then walked down
+        phases kept widening it the same way. ``head`` is now revision ``0008``
+        (``query_logs.retrieval_mode``), so the newest link is checked one step
+        down — that column gone, every table intact — then 0007's table, and the chain is then walked down
         to the Phase 2 links the assertion was written for: revision ``0002``'s
         schema (``documents`` gone, ``refresh_tokens`` present) and ``0001``'s
         (``refresh_tokens`` gone, ``tenants`` and ``users`` present). Checking
@@ -3569,8 +3767,15 @@ class TestDowngrade:
             command.upgrade(config, "head")
             assert set(MODEL_TABLES) <= set(inspect(engine).get_table_names())
 
-            # One step down removes exactly the newest revision's tables:
-            # 0007's audit_logs is gone, everything older survives.
+            # One step down removes exactly the newest revision's change:
+            # 0008's query_logs.retrieval_mode column, and nothing else.
+            command.downgrade(config, "-1")
+            columns = {c["name"] for c in inspect(engine).get_columns("query_logs")}
+            assert "retrieval_mode" not in columns
+            assert {"question", "answer", "grounded"} <= columns
+            assert set(MODEL_TABLES) <= set(inspect(engine).get_table_names())
+
+            # The next step removes 0007's audit_logs; everything older survives.
             command.downgrade(config, "-1")
 
             at_0006 = set(inspect(engine).get_table_names())
@@ -3720,3 +3925,4 @@ def test_session_factory_is_built_for_the_pg_engine(pg_dsn: str) -> None:
             session.close()
     finally:
         engine.dispose()
+

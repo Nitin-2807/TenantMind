@@ -83,6 +83,49 @@ describe("History page", () => {
     expect(screen.getByText(/150 ms/i)).toBeInTheDocument();
   });
 
+  it("shows the keyword-only notice in an answer's details", async () => {
+    const notice =
+      "This answer comes from keyword search only, because the embedding service is not responding.";
+    const response: HistoryResponse = {
+      items: [
+        {
+          id: "k1",
+          question: "How much leave?",
+          answer: "Twenty days.",
+          grounded: true,
+          context_truncated: false,
+          retrieval_mode: "keyword_only",
+          retrieval_notice: notice,
+          cache_hit: false,
+          status: "success",
+          error_kind: null,
+          citations: [],
+          latency_ms: 90,
+          feedback: null,
+          feedback_at: null,
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+      limit: 20,
+      offset: 0,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify(response), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    const user = userEvent.setup();
+
+    renderHistory();
+    await user.click(await screen.findByRole("button", { name: /View details/i }));
+
+    expect(screen.getByText(notice)).toBeInTheDocument();
+  });
+
   it("paginates with older button", async () => {
     const page1: HistoryResponse = {
       items: [

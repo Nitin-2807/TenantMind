@@ -253,8 +253,10 @@ FOURTH_REVISION = "0004"
 FIFTH_REVISION = "0005"
 #: Revision ``0006`` created ``query_logs`` (Phase 7).
 SIXTH_REVISION = "0006"
-#: Revision ``0007`` created ``audit_logs``; it is the head (Phase 7).
-HEAD_REVISION = "0007"
+#: Revision ``0007`` created ``audit_logs`` (Phase 7).
+SEVENTH_REVISION = "0007"
+#: Revision ``0008`` added ``query_logs.retrieval_mode``; it is the head.
+HEAD_REVISION = "0008"
 REAL_REVISIONS = {
     ALEMBIC_VERSIONS / f"20261001_1056_{BASE_REVISION}_create_tenants_and_users.py",
     ALEMBIC_VERSIONS
@@ -264,7 +266,9 @@ REAL_REVISIONS = {
     / f"20261007_1200_{FOURTH_REVISION}_add_document_search_vector.py",
     ALEMBIC_VERSIONS / f"20261007_1300_{FIFTH_REVISION}_add_document_chunks.py",
     ALEMBIC_VERSIONS / f"20261007_1400_{SIXTH_REVISION}_create_query_logs.py",
-    ALEMBIC_VERSIONS / f"20261007_1500_{HEAD_REVISION}_create_audit_logs.py",
+    ALEMBIC_VERSIONS / f"20261007_1500_{SEVENTH_REVISION}_create_audit_logs.py",
+    ALEMBIC_VERSIONS
+    / f"20261226_0400_{HEAD_REVISION}_add_query_log_retrieval_mode.py",
 }
 
 #: ``(revision, down_revision)`` in application order. This is the chain the
@@ -276,7 +280,8 @@ REVISION_CHAIN: Final[tuple[tuple[str, str | None], ...]] = (
     (FOURTH_REVISION, THIRD_REVISION),
     (FIFTH_REVISION, FOURTH_REVISION),
     (SIXTH_REVISION, FIFTH_REVISION),
-    (HEAD_REVISION, SIXTH_REVISION),
+    (SEVENTH_REVISION, SIXTH_REVISION),
+    (HEAD_REVISION, SEVENTH_REVISION),
 )
 
 #: Retained as an alias for the many assertions below that phrase themselves in

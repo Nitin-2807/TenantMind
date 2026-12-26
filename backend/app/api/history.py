@@ -23,6 +23,7 @@ from app.services.history import (
     add_feedback,
     list_history,
 )
+from app.services.query import retrieval_notice
 
 router = APIRouter(prefix="/query", tags=["query"])
 
@@ -60,6 +61,10 @@ class HistoryItem(BaseModel):
     answer: str
     grounded: bool
     context_truncated: bool
+    #: ``keyword_only`` when the answer came from keyword search alone because the
+    #: embedding service was not responding; ``retrieval_notice`` then says so.
+    retrieval_mode: str = "standard"
+    retrieval_notice: str | None = None
     cache_hit: bool
     status: str
     error_kind: str | None
@@ -85,6 +90,8 @@ def _log_to_item(log) -> HistoryItem:
         answer=log.answer,
         grounded=log.grounded,
         context_truncated=log.context_truncated,
+        retrieval_mode=log.retrieval_mode,
+        retrieval_notice=retrieval_notice(log.retrieval_mode),
         cache_hit=log.cache_hit,
         status=log.status,
         error_kind=log.error_kind,

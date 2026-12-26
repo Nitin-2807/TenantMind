@@ -17,6 +17,7 @@ interface Message {
   grounded?: boolean | null;
   contextTruncated?: boolean | null;
   verification?: AnswerVerification | null;
+  retrievalNotice?: string | null;
   citations?: Citation[];
   completed?: boolean;
   inFlight?: boolean;
@@ -103,6 +104,7 @@ export function Chat() {
           grounded: outcome.grounded,
           contextTruncated: outcome.contextTruncated,
           verification: outcome.verification,
+          retrievalNotice: outcome.retrievalNotice,
           citations: outcome.citations,
           isError: !!outcome.error,
           errorMessage: outcome.error,
@@ -191,6 +193,7 @@ export function Chat() {
                       grounded: state.grounded,
                       contextTruncated: state.contextTruncated,
                       verification: state.verification,
+                      retrievalNotice: state.retrievalNotice,
                       citations: state.citations,
                       isError: !!state.error,
                       errorMessage: state.error,
@@ -204,6 +207,7 @@ export function Chat() {
                   grounded={message.grounded}
                   contextTruncated={message.contextTruncated}
                   verification={message.verification}
+                  retrievalNotice={message.retrievalNotice}
                   citations={message.citations}
                   queryId={message.queryId}
                   completed={message.completed}
