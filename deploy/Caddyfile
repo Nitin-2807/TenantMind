@@ -16,8 +16,20 @@
 {$SITE_ADDRESS} {
 	encode zstd gzip
 
+	# Uploads are limited to 10 MB by the API (MAX_UPLOAD_SIZE_MB). Anything
+	# much larger is refused here with "413 Request Entity Too Large" straight
+	# away, instead of being streamed through to the app first. Raise this if
+	# you raise MAX_UPLOAD_SIZE_MB above 15.
+	request_body {
+		max_size 20MB
+	}
+
 	header {
 		-Server
+		-X-Powered-By
+		# Browsers that have seen the site over HTTPS refuse plain HTTP to it
+		# for a year. Ignored by browsers when the site runs on ":80".
+		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff
 		Referrer-Policy strict-origin-when-cross-origin
 		X-Frame-Options DENY
