@@ -66,6 +66,7 @@ from app.schemas.query import QueryRequest, QueryResponse, citations_of
 from app.services.audit import record_audit
 from app.services.history import record_query
 from app.services.query import (
+    RETRIEVAL_STANDARD,
     GenerationFailedError,
     QueryAnswer,
     QueryError,
@@ -112,6 +113,7 @@ def _cached_to_answer(cached: QueryResponse) -> QueryAnswer:
         citations=citations,
         grounded=cached.grounded,
         context_truncated=cached.context_truncated,
+        retrieval_mode=cached.retrieval_mode,
     )
 
 
@@ -237,6 +239,8 @@ def stream_query(
                     "grounded": cached.grounded,
                     "context_truncated": cached.context_truncated,
                     "verification": cached.verification,
+                    "retrieval_mode": cached.retrieval_mode,
+                    "retrieval_notice": cached.retrieval_notice,
                 },
             )
             yield _sse_event(
@@ -340,15 +344,19 @@ def stream_query(
             grounded=answer.grounded,
             context_truncated=answer.context_truncated,
             verification=answer.verification,
+            retrieval_mode=answer.retrieval_mode,
+            retrieval_notice=answer.retrieval_notice,
         )
 
-        # Cache the response (best-effort, fail-open).
-        cache.set(
-            tenant_id=str(identity.tenant_id),
-            role=identity.role.value,
-            question=request.question,
-            response=response,
-        )
+        # Cache the response (best-effort, fail-open). Keyword-only answers are not
+        # cached, so the full answer returns once the embedding service recovers.
+        if answer.retrieval_mode == RETRIEVAL_STANDARD:
+            cache.set(
+                tenant_id=str(identity.tenant_id),
+                role=identity.role.value,
+                question=request.question,
+                response=response,
+            )
 
         # Query logging + audit (PMP §11: last step of the read path).
         record_audit(
@@ -357,7 +365,7 @@ def stream_query(
             action="query.requested",
             resource_type="query",
             outcome="success",
-            details={"cache_hit": False},
+            details={"cache_hit": False, "retrieval_mode": answer.retrieval_mode},
         )
 
 
@@ -369,6 +377,8 @@ def stream_query(
                 "grounded": answer.grounded,
                 "context_truncated": answer.context_truncated,
                 "verification": answer.verification,
+                "retrieval_mode": answer.retrieval_mode,
+                "retrieval_notice": answer.retrieval_notice,
             },
         )
         yield _sse_event(

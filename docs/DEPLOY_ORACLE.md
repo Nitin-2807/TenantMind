@@ -43,6 +43,8 @@ The files this guide uses are all in the `deploy/` folder:
   inconvenience, not a loss.
 - **Google Gemini** does the embeddings and answers. A free API key from
   Google AI Studio works, with Google's free-tier request limits.
+- **Groq** (optional) answers when Gemini is out of quota or down. A free API
+  key from <https://console.groq.com> works.
 
 ---
 
@@ -215,6 +217,8 @@ The loop fills the four secrets with random values. In the editor, set:
 - `SITE_ADDRESS=` your domain, e.g. `tenantmind-yourname.duckdns.org`
   (or leave `:80` for no domain).
 - `GEMINI_API_KEY=` your key from <https://aistudio.google.com/app/apikey>.
+- `GROQ_API_KEY=` (optional) your key from <https://console.groq.com>, for the
+  backup answer model.
 
 Save with **Ctrl+O**, **Enter**, then exit with **Ctrl+X**.
 
@@ -355,7 +359,13 @@ run `docker compose up -d`. An upload left unfinished by a worker that
 crashed or restarted is queued again automatically after 15 minutes.
 
 **Questions return an error.** `docker compose logs --tail 200 api`. Again,
-usually the Gemini key or its limits.
+usually the Gemini key or its limits. With `GROQ_API_KEY` set, Groq answers
+when Gemini cannot; `query answered by openai/gpt-oss-120b` in the log shows it
+did.
+
+**Answers say "keyword search only".** The embedding service did not respond
+(usually the Gemini key or its limits), so the answer was found by keyword
+search alone. It goes back to normal by itself once Gemini answers again.
 
 **"Too many sign-in attempts".** Five wrong passwords for one account, or 30
 from one address, in 15 minutes lock sign-in for the rest of that 15 minutes.

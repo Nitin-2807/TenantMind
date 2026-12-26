@@ -171,6 +171,60 @@ describe("Chat", () => {
     ).toBeInTheDocument();
   });
 
+  it("says when an answer came from keyword search only", async () => {
+    const notice =
+      "This answer comes from keyword search only, because the embedding service is not responding.";
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          createSseStream([
+            'event: start\ndata: {"query_id":"k1"}\n\n',
+            `event: answer\ndata: {"query_id":"k1","answer":"Twenty days.","grounded":true,"context_truncated":false,"retrieval_mode":"keyword_only","retrieval_notice":"${notice}"}\n\n`,
+            'event: citations\ndata: {"query_id":"k1","citations":[]}\n\n',
+            'event: done\ndata: {"query_id":"k1","cache_hit":false}\n\n',
+          ]),
+        ),
+    );
+    const user = userEvent.setup();
+    renderChat();
+    await user.type(
+      screen.getByLabelText(/Ask a question/i),
+      "How much leave?",
+    );
+    await user.click(screen.getByRole("button", { name: /Send/i }));
+
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    expect(screen.getByText("Twenty days.")).toBeInTheDocument();
+  });
+
+  it("shows no search notice on a normal answer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          createSseStream([
+            'event: start\ndata: {"query_id":"k2"}\n\n',
+            'event: answer\ndata: {"query_id":"k2","answer":"Twenty days.","grounded":true,"context_truncated":false,"retrieval_mode":"standard","retrieval_notice":null}\n\n',
+            'event: citations\ndata: {"query_id":"k2","citations":[]}\n\n',
+            'event: done\ndata: {"query_id":"k2","cache_hit":false}\n\n',
+          ]),
+        ),
+    );
+    const user = userEvent.setup();
+    renderChat();
+    await user.type(
+      screen.getByLabelText(/Ask a question/i),
+      "How much leave?",
+    );
+    await user.click(screen.getByRole("button", { name: /Send/i }));
+
+    expect(await screen.findByText("Twenty days.")).toBeInTheDocument();
+    expect(screen.queryByText(/keyword search only/)).not.toBeInTheDocument();
+  });
+
   it("notes when the answer was checked against its sources", async () => {
     vi.stubGlobal(
       "fetch",

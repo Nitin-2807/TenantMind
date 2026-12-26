@@ -91,6 +91,14 @@ export function HistoryItem({ item }: HistoryItemProps) {
           <div id={detailsId} className="mt-4 space-y-4 border-t border-border pt-4">
             <div>
               <h4 className="text-xs font-medium text-muted">Answer</h4>
+              {item.retrieval_notice && (
+                <p
+                  role="note"
+                  className="mt-1 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning"
+                >
+                  {item.retrieval_notice}
+                </p>
+              )}
               <p className="mt-1 whitespace-pre-wrap text-sm text-foreground">
                 {item.answer || (isError ? "No answer was produced." : "—")}
               </p>

@@ -251,6 +251,8 @@ class TestLifecycleEvents:
             "context_truncated": False,
             # No verifier is configured in tests (no Gemini key), so not checked.
             "verification": "not_checked",
+            "retrieval_mode": "standard",
+            "retrieval_notice": None,
         }
 
         (citation,) = data["citations"]["citations"]

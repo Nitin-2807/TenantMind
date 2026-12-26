@@ -14,6 +14,7 @@ from app.db.base import Base
 QUERY_LOG_STATUS_VALUES = ("success", "error")
 QUERY_LOG_FEEDBACK_VALUES = ("up", "down")
 QUERY_LOG_ERROR_KINDS = ("rejected", "retrieval", "generation", "rate_limited")
+QUERY_LOG_RETRIEVAL_MODES = ("standard", "keyword_only")
 
 
 class QueryLog(Base):
@@ -33,6 +34,9 @@ class QueryLog(Base):
             "error_kind IS NULL OR error_kind IN "
             "('rejected', 'retrieval', 'generation', 'rate_limited')",
             name="error_kind",
+        ),
+        sa.CheckConstraint(
+            "retrieval_mode IN ('standard', 'keyword_only')", name="retrieval_mode"
         ),
         sa.Index("ix_query_logs_tenant_created", "tenant_id", "created_at"),
         sa.Index(
@@ -62,6 +66,11 @@ class QueryLog(Base):
     )
     context_truncated: Mapped[bool] = mapped_column(
         sa.Boolean(), nullable=False, default=False, server_default=sa.false()
+    )
+    #: ``keyword_only`` when the embedding service failed and the answer was found
+    #: by keyword search alone; ``standard`` otherwise.
+    retrieval_mode: Mapped[str] = mapped_column(
+        sa.String(16), nullable=False, default="standard", server_default="standard"
     )
     cache_hit: Mapped[bool] = mapped_column(
         sa.Boolean(), nullable=False, default=False, server_default=sa.false()

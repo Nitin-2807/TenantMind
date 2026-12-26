@@ -263,6 +263,19 @@ class Settings(BaseSettings):
     #: Wait before the first retry, in seconds; doubled for each further retry.
     llm_retry_backoff_seconds: float = 1.0
 
+    # -- Groq backup model -------------------------------------------------
+    #: Groq is tried last, only when every Gemini model above has failed (quota,
+    #: rate limit, outage, retired model or a refused key). It needs
+    #: ``groq_api_key``; without one it is skipped. Turning it on means that, while
+    #: Gemini is unavailable, questions and the excerpts retrieved for them are
+    #: sent to Groq as well.
+    groq_fallback_enabled: bool = True
+    groq_api_key: SecretStr | None = None
+    #: A Groq production model. ``openai/gpt-oss-120b`` is the replacement Groq
+    #: names for the retired ``llama-3.3-70b-versatile``.
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_api_base_url: str = "https://api.groq.com/openai/v1"
+
     # -- Answer verification -----------------------------------------------
     #: Ask a second, smaller model whether each generated answer is supported by
     #: the excerpts it cites. One extra model call per answered question.
@@ -278,6 +291,10 @@ class Settings(BaseSettings):
     answer_verification_mode: Literal["flag", "block"] = "flag"
 
     # -- Retrieval (Phase 4) ---------------------------------------------
+    #: When the question cannot be embedded (the embedding service is down or out
+    #: of quota), answer from PostgreSQL keyword search alone instead of failing.
+    #: Such answers carry ``retrieval_mode="keyword_only"`` and a notice saying so.
+    keyword_fallback_enabled: bool = True
     #: How many chunks a query retrieves.
     #:
     #: Five is a project decision, not a PMP requirement: PMP §22 Phase 4 asks for

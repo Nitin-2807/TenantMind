@@ -69,14 +69,16 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import TypeGuard
+from typing import Final, Literal, TypeGuard
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.identity import AuthenticatedIdentity
 from app.models.document import Document
+from app.rag.bm25 import bm25_search
 from app.rag.embeddings import EmbeddingError, EmbeddingProvider
 from app.rag.generation import GenerationError, GenerationProvider
 from app.rag.hybrid import hybrid_retrieve, load_candidate_chunks
@@ -105,6 +107,28 @@ logger = logging.getLogger(__name__)
 NO_CONTEXT_ANSWER = (
     "I could not find anything in this knowledge base that answers that question."
 )
+
+
+#: How the evidence for an answer was found.
+#:
+#: ``standard`` is the normal path (vector search, fused with keyword search when it is
+#: available). ``keyword_only`` means the question could not be turned into a vector,
+#: because the embedding service failed, so only keyword search was used.
+RetrievalMode = Literal["standard", "keyword_only"]
+RETRIEVAL_STANDARD: Final[RetrievalMode] = "standard"
+RETRIEVAL_KEYWORD_ONLY: Final[RetrievalMode] = "keyword_only"
+
+#: Shown with every keyword-only answer, so the reader knows why it may be weaker.
+KEYWORD_ONLY_NOTICE: Final[str] = (
+    "This answer comes from keyword search only, because the embedding service "
+    "is not responding. It may miss passages that use different words from your "
+    "question."
+)
+
+
+def retrieval_notice(mode: str) -> str | None:
+    """The sentence a client shows with an answer found in ``mode``, or ``None``."""
+    return KEYWORD_ONLY_NOTICE if mode == RETRIEVAL_KEYWORD_ONLY else None
 
 
 class QueryError(RuntimeError):
@@ -163,6 +187,7 @@ class _Retrieval:
 
     chunks: tuple[RetrievedChunk, ...]
     retrieved_count: int
+    mode: RetrievalMode = RETRIEVAL_STANDARD
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +218,14 @@ class QueryAnswer:
     #: ``not_checked`` when verification is off, failed, or there was nothing to
     #: check (an ungrounded answer).
     verification: Verdict = Verdict.NOT_CHECKED
+    #: How the evidence was found; ``keyword_only`` when the embedding service
+    #: failed and only keyword search was used (see :data:`KEYWORD_ONLY_NOTICE`).
+    retrieval_mode: RetrievalMode = RETRIEVAL_STANDARD
+
+    @property
+    def retrieval_notice(self) -> str | None:
+        """The sentence to show with this answer, or ``None`` for a normal one."""
+        return retrieval_notice(self.retrieval_mode)
 
 
 def answer_query(
@@ -280,6 +313,7 @@ def answer_query(
             citations=(),
             grounded=False,
             context_truncated=context.truncated,
+            retrieval_mode=retrieval.mode,
         )
 
     answer = _generate(
@@ -303,12 +337,15 @@ def answer_query(
             answer = UNVERIFIED_ANSWER
 
     logger.info(
-        "query answered: user=%s tenant=%s citations=%d truncated=%s model=%s",
+        "query answered: user=%s tenant=%s citations=%d truncated=%s model=%s "
+        "retrieval=%s",
         identity.user_id,
         identity.tenant_id,
         len(context.citations),
         context.truncated,
-        generation_provider.model_name,
+        getattr(generation_provider, "last_model", None)
+        or generation_provider.model_name,
+        retrieval.mode,
     )
     return QueryAnswer(
         question=asked,
@@ -317,6 +354,7 @@ def answer_query(
         grounded=True,
         verification=verdict,
         context_truncated=context.truncated,
+        retrieval_mode=retrieval.mode,
     )
 
 
@@ -392,11 +430,16 @@ def _retrieve(
         return _Retrieval(chunks=survivors, retrieved_count=retrieved_count)
 
     except EmbeddingError as exc:
-        # Embedding failure is fatal - no retrieval possible without vectors
-        logger.warning("query embedding failed: %s", type(exc).__name__)
-        raise RetrievalFailedError(
-            "the question could not be turned into a query vector"
-        ) from exc
+        # No query vector, so no vector search. Keyword search needs no embedding,
+        # so answer from it alone and say so in the answer.
+        return _keyword_fallback(
+            session=session,
+            identity=identity,
+            top_k=top_k,
+            question=question,
+            settings=settings,
+            cause=exc,
+        )
     except Exception as exc:  # noqa: BLE001 - hybrid retrieval fallback
         # Other hybrid retrieval failures (BM25, reranking, etc.) fall back to dense-only
         logger.warning(
@@ -410,7 +453,110 @@ def _retrieve(
             embedding_provider=embedding_provider,
             top_k=top_k,
             question=question,
+            settings=settings,
         )
+
+
+def _keyword_fallback(
+    *,
+    session: Session,
+    identity: AuthenticatedIdentity,
+    top_k: int,
+    question: str,
+    settings: Settings,
+    cause: EmbeddingError,
+) -> _Retrieval:
+    """Keyword-only retrieval after the question could not be embedded.
+
+    Raises :class:`RetrievalFailedError`, chained to ``cause``, when the fallback is
+    switched off or keyword search fails too.
+    """
+    logger.warning("query embedding failed: %s", type(cause).__name__)
+    if not settings.keyword_fallback_enabled:
+        raise RetrievalFailedError(
+            "the question could not be turned into a query vector"
+        ) from cause
+    try:
+        retrieval = _retrieve_keyword_only(
+            session=session,
+            identity=identity,
+            top_k=top_k,
+            question=question,
+            settings=settings,
+        )
+    except RetrievalFailedError as exc:
+        raise RetrievalFailedError(
+            "the question could not be turned into a query vector, and keyword "
+            "search failed as well"
+        ) from exc
+    logger.warning(
+        "query answered from keyword search only: tenant=%s candidates=%d "
+        "authorized=%d",
+        identity.tenant_id,
+        retrieval.retrieved_count,
+        len(retrieval.chunks),
+    )
+    return retrieval
+
+
+def _retrieve_keyword_only(
+    *,
+    session: Session,
+    identity: AuthenticatedIdentity,
+    top_k: int,
+    question: str,
+    settings: Settings,
+) -> _Retrieval:
+    """Find evidence with PostgreSQL keyword search alone.
+
+    Used when the embedding service is down. The same two authorization layers
+    apply as on the normal path: :func:`app.rag.bm25.bm25_search` searches only this
+    tenant's ready documents and drops the ones this role may not read, and the
+    survivors are re-checked against the database by :func:`_viewable_document_ids`.
+
+    Raises:
+        RetrievalFailedError: the keyword search itself failed.
+    """
+    try:
+        # A savepoint, so a failed search cannot poison the request's transaction,
+        # which still has to record the query and the audit entry.
+        with session.begin_nested():
+            found = bm25_search(session, identity, question, limit=top_k * 2)
+    except SQLAlchemyError as exc:
+        logger.warning("keyword search failed: %s", type(exc).__name__)
+        raise RetrievalFailedError("keyword search failed") from exc
+
+    chunks = [
+        RetrievedChunk(
+            document_id=candidate.document_id,
+            filename=candidate.filename,
+            chunk_index=candidate.chunk_index,
+            page=candidate.page,
+            text=candidate.text,
+            score=candidate.score,
+        )
+        for candidate in found
+        if candidate.text.strip()
+    ]
+    try:
+        reranker = get_reranker(
+            enabled=getattr(settings, "rerank_enabled", True),
+            model_name=getattr(settings, "rerank_model", None),
+        )
+        ranked = rerank_chunks(reranker, question, chunks, top_k=top_k).chunks
+    except Exception as exc:  # noqa: BLE001 - reranking is optional
+        logger.warning("reranking failed, keeping keyword order: %s", type(exc).__name__)
+        ranked = chunks[:top_k]
+
+    viewable = _viewable_document_ids(
+        session,
+        identity=identity,
+        document_ids={chunk.document_id for chunk in ranked},
+    )
+    survivors = tuple(chunk for chunk in ranked if chunk.document_id in viewable)
+    return _Retrieval(
+        chunks=survivors, retrieved_count=len(found), mode=RETRIEVAL_KEYWORD_ONLY
+    )
 
 
 def _retrieve_dense(
@@ -421,15 +567,20 @@ def _retrieve_dense(
     embedding_provider: EmbeddingProvider,
     top_k: int,
     question: str,
+    settings: Settings,
 ) -> _Retrieval:
     """Fallback dense-only retrieval (original Phase 4 behavior)."""
     try:
         vectors = [embedding_provider.embed_query(question)]
     except EmbeddingError as exc:
-        logger.warning("query embedding failed: %s", type(exc).__name__)
-        raise RetrievalFailedError(
-            "the question could not be turned into a query vector"
-        ) from exc
+        return _keyword_fallback(
+            session=session,
+            identity=identity,
+            top_k=top_k,
+            question=question,
+            settings=settings,
+            cause=exc,
+        )
 
     try:
         found = store.search_points(

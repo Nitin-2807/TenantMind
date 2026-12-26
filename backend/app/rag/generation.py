@@ -374,6 +374,11 @@ class GenerationProvider(ABC):
         turns out to be "which model said that".
         """
 
+    #: Which company's API this provider calls. :class:`ResilientGenerationProvider`
+    #: uses it to tell "another model at the same provider would fail the same way"
+    #: (a refused key, a bad request) from "a different provider may still answer".
+    provider_family: str = "unknown"
+
     @abstractmethod
     def generate(self, *, instructions: str, question: str, evidence: str) -> str:
         """Return the model's answer text.
@@ -412,6 +417,8 @@ class GeminiGenerationProvider(GenerationProvider):
     key is the one secret this module holds in full, so it is the one secret it can
     guarantee never to repeat.
     """
+
+    provider_family = "gemini"
 
     def __init__(
         self,
@@ -583,6 +590,152 @@ class GeminiGenerationProvider(GenerationProvider):
             ) from exc
 
 
+#: Groq's OpenAI-compatible chat endpoint, relative to
+#: :attr:`Settings.groq_api_base_url`.
+GROQ_CHAT_PATH: Final[str] = "/chat/completions"
+
+
+def _chat_completion_text(payload: Any) -> str:
+    """The answer text of an OpenAI-style chat completion, validated.
+
+    Only ``choices[0].message.content`` is read. Reasoning models on Groq return
+    their working in a separate ``message.reasoning`` field, which is ignored: it is
+    not the answer, and it can quote the evidence at length.
+
+    Raises:
+        GenerationError: the body is not shaped like a chat completion, or the
+            completion carries no answer text.
+    """
+    if not isinstance(payload, dict):
+        raise GenerationError("the generation response was not a JSON object")
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise GenerationError("the generation response carried no choices")
+    choice = choices[0]
+    if not isinstance(choice, dict):
+        raise GenerationError("choice 0 was not a JSON object")
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        raise GenerationError("choice 0 carried no 'message' object")
+    content = message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise GenerationError(
+            "choice 0 held no answer text; an empty completion is not an answer a "
+            "caller can use"
+        )
+    return content
+
+
+class GroqGenerationProvider(GenerationProvider):
+    """Groq's OpenAI-compatible chat completions API, used as a last-resort backup.
+
+    Built only when ``groq_fallback_enabled`` is true and ``groq_api_key`` is set, and
+    placed after the Gemini models in the chain, so it answers only when Gemini
+    cannot. Turning it on means a question and its retrieved excerpts are sent to a
+    second company whenever Gemini is unavailable; that is the operator's choice to
+    make, which is why there is no default key.
+
+    The request follows the same rules as the Gemini one: one POST with a timeout,
+    the key in a header and nowhere else, the application's instructions as the
+    system message, question and evidence together in one user message, and
+    temperature zero. The provider's error text is bounded and has the key removed
+    before it reaches a message.
+    """
+
+    provider_family = "groq"
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: GenerationTransport | None = None,
+    ) -> None:
+        self._settings = settings
+        self._transport: GenerationTransport = transport or _urllib_transport
+
+    @property
+    def model_name(self) -> str:
+        return self._settings.groq_model
+
+    def generate(self, *, instructions: str, question: str, evidence: str) -> str:
+        status, body = self._request(
+            self._payload(instructions=instructions, question=question, evidence=evidence)
+        )
+        if not 200 <= status < 300:
+            raise GenerationProviderUnavailable(
+                f"the generation provider answered {status}: {self._reason(body)}",
+                status=status,
+            )
+        return _chat_completion_text(_decode_json(body))
+
+    def _payload(
+        self, *, instructions: str, question: str, evidence: str
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self.model_name,
+            "messages": [
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": f"{question}\n\n{evidence}"},
+            ],
+            "temperature": 0.0,
+        }
+        # GPT-OSS models think before answering; a grounded answer from excerpts
+        # needs little of that, and less thinking is a faster backup. Other models
+        # reject the parameter, so it is sent only to these.
+        if self.model_name.startswith("openai/gpt-oss"):
+            payload["reasoning_effort"] = "low"
+        return payload
+
+    def _secret(self) -> str:
+        key = self._settings.groq_api_key
+        return "" if key is None else key.get_secret_value()
+
+    def _reason(self, body: bytes) -> str:
+        return _provider_error_reason(body, secret=self._secret())
+
+    def _request(self, payload: dict[str, Any]) -> tuple[int, bytes]:
+        api_key = self._secret()
+        if not api_key.strip():
+            raise GenerationProviderUnavailable(
+                "groq_api_key is not configured; the Groq generation provider "
+                "cannot authenticate"
+            )
+        url = f"{self._settings.groq_api_base_url.rstrip('/')}{GROQ_CHAT_PATH}"
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+        )
+        try:
+            return self._transport(request, GENERATION_TIMEOUT_SECONDS)
+        except urllib.error.HTTPError as exc:
+            body = exc.read()
+            raise GenerationProviderUnavailable(
+                f"the generation provider answered {exc.code}: {self._reason(body)}",
+                status=exc.code,
+                retry_after=_retry_after_seconds(body, exc.headers),
+            ) from exc
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise GenerationProviderUnavailable(
+                    "the generation provider did not answer within "
+                    f"{GENERATION_TIMEOUT_SECONDS:g}s"
+                ) from exc
+            raise GenerationProviderUnavailable(
+                f"the generation provider could not be reached "
+                f"({type(exc.reason).__name__})"
+            ) from exc
+        except TimeoutError as exc:
+            raise GenerationProviderUnavailable(
+                "the generation provider did not answer within "
+                f"{GENERATION_TIMEOUT_SECONDS:g}s"
+            ) from exc
+
+
 class ResilientGenerationProvider(GenerationProvider):
     """Try the main model, retry it briefly, then fall back to other models.
 
@@ -595,8 +748,11 @@ class ResilientGenerationProvider(GenerationProvider):
     2. If the model is still failing for a retryable reason, or Google answers
        ``404`` because it has retired the model, the next model in ``providers``
        is tried the same way.
-    3. Anything else (a bad request, a refused key, an unusable answer) is raised
-       at once: another attempt or another model would fail the same way.
+    3. Anything else (a bad request, a refused key) is not retried, and the other
+       models at the same provider are skipped, because they would fail the same
+       way. A model at a *different* provider (Groq after Gemini) is still tried.
+       An answer that arrives but cannot be used (:class:`GenerationError`) is
+       raised at once.
     4. When the provider names a delay longer than
        :data:`MAX_INLINE_RETRY_WAIT_SECONDS` (a used-up daily quota, a per-minute
        limit), the model is not retried: with ``cooldowns`` it is skipped for that
@@ -644,7 +800,13 @@ class ResilientGenerationProvider(GenerationProvider):
         last: GenerationProviderUnavailable | None = None
         self.attempts = []
         self.last_model = None
+        #: Providers whose API refused the request outright (bad key, bad request):
+        #: their other models would be refused the same way, so they are skipped,
+        #: but a model at a *different* provider is still tried.
+        refused_families: set[str] = set()
         for provider in self._providers:
+            if provider.provider_family in refused_families:
+                continue
             cooldowns = self._cooldowns
             if cooldowns is not None and cooldowns.cooling(provider.model_name):
                 # Asked to back off recently: skip without spending a request.
@@ -676,7 +838,8 @@ class ResilientGenerationProvider(GenerationProvider):
                         continue
                     if exc.status is None or exc.status in FALLBACK_STATUSES:
                         break  # next model
-                    raise
+                    refused_families.add(provider.provider_family)
+                    break  # next provider, if there is another one
                 else:
                     self.last_model = provider.model_name
                     return text
@@ -732,6 +895,9 @@ def build_generation_provider(
                 )
                 for model in models
             ]
+            groq = build_groq_fallback(settings, transport=transport)
+            if groq is not None:
+                providers.append(groq)
             return ResilientGenerationProvider(
                 providers,
                 retries=settings.llm_max_retries,
@@ -742,6 +908,24 @@ def build_generation_provider(
             raise GenerationError(
                 f"no generation provider is implemented for {settings.llm_provider!r}"
             )
+
+
+def build_groq_fallback(
+    settings: Settings, *, transport: GenerationTransport | None = None
+) -> GroqGenerationProvider | None:
+    """The Groq backup model, or ``None`` when it is switched off or has no key.
+
+    A missing key is not an error: the backup is optional, and without it the chain
+    simply ends at the Gemini models as before.
+    """
+    if not settings.groq_fallback_enabled:
+        return None
+    key = settings.groq_api_key
+    if key is None or not key.get_secret_value().strip():
+        return None
+    if not settings.groq_model.strip():
+        return None
+    return GroqGenerationProvider(settings, transport=transport)
 
 
 def _retry_after_seconds(body: bytes, headers: Any) -> float | None:

@@ -12,6 +12,8 @@ export interface QueryStreamState {
   grounded: boolean | null;
   contextTruncated: boolean | null;
   verification: AnswerVerification | null;
+  /** Shown with an answer found by keyword search alone; null otherwise. */
+  retrievalNotice: string | null;
   citations: Citation[];
   inFlight: boolean;
   completed: boolean;
@@ -31,6 +33,8 @@ export interface QueryStreamOutcome {
   grounded: boolean | null;
   contextTruncated: boolean | null;
   verification: AnswerVerification | null;
+  /** Shown with an answer found by keyword search alone; null otherwise. */
+  retrievalNotice: string | null;
   citations: Citation[];
   completed: boolean;
   cacheHit: boolean | null;
@@ -49,6 +53,7 @@ const initialState: QueryStreamState = {
   grounded: null,
   contextTruncated: null,
   verification: null,
+  retrievalNotice: null,
   citations: [],
   inFlight: false,
   completed: false,
@@ -79,6 +84,7 @@ export function useQueryStream(): UseQueryStreamReturn {
         grounded: null,
         contextTruncated: null,
         verification: null,
+        retrievalNotice: null,
         citations: [],
         inFlight: true,
         completed: false,
@@ -93,6 +99,7 @@ export function useQueryStream(): UseQueryStreamReturn {
         grounded: null,
         contextTruncated: null,
         verification: null,
+        retrievalNotice: null,
         citations: [],
         completed: false,
         cacheHit: null,
@@ -113,12 +120,14 @@ export function useQueryStream(): UseQueryStreamReturn {
             outcome.grounded = event.grounded;
             outcome.contextTruncated = event.context_truncated;
             outcome.verification = event.verification ?? null;
+            outcome.retrievalNotice = event.retrieval_notice ?? null;
             setState((prev) => ({
               ...prev,
               answer: prev.answer + event.answer,
               grounded: event.grounded,
               contextTruncated: event.context_truncated,
               verification: event.verification ?? null,
+              retrievalNotice: event.retrieval_notice ?? null,
             }));
             break;
           case "citations":

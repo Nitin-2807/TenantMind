@@ -111,7 +111,14 @@ export type QueryAnswer = {
   context_truncated: boolean;
   /** What a second, smaller model said when it checked the answer. */
   verification?: AnswerVerification;
+  /** `keyword_only` when the embedding service was down and only keyword search was used. */
+  retrieval_mode?: RetrievalMode;
+  /** The sentence to show with a keyword-only answer; null otherwise. */
+  retrieval_notice?: string | null;
 };
+
+/** How an answer's evidence was found. */
+export type RetrievalMode = "standard" | "keyword_only";
 
 /** A second model's check of an answer against the excerpts it cites. */
 export type AnswerVerification = "supported" | "unsupported" | "not_checked";
@@ -122,6 +129,8 @@ export type HistoryItem = {
   answer: string;
   grounded: boolean;
   context_truncated: boolean;
+  retrieval_mode?: RetrievalMode;
+  retrieval_notice?: string | null;
   cache_hit: boolean;
   status: string;
   error_kind: string | null;
@@ -153,6 +162,8 @@ export type SSEAnswerEvent = {
   grounded: boolean;
   context_truncated: boolean;
   verification?: AnswerVerification;
+  retrieval_mode?: RetrievalMode;
+  retrieval_notice?: string | null;
 };
 export type SSECitationsEvent = { type: "citations"; query_id: string; citations: Citation[] };
 export type SSEDoneEvent = { type: "done"; query_id: string; cache_hit: boolean };

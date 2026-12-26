@@ -30,7 +30,7 @@ silently — see ``PROJECT_EXECUTION_LOG.md``.
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -132,6 +132,11 @@ class QueryResponse(BaseModel):
     #: ``supported`` / ``unsupported`` / ``not_checked``: what a second, smaller
     #: model said when it checked the answer against the cited excerpts.
     verification: Verdict = Verdict.NOT_CHECKED
+    #: ``standard``, or ``keyword_only`` when the embedding service was not
+    #: responding and the evidence was found by keyword search alone.
+    retrieval_mode: Literal["standard", "keyword_only"] = "standard"
+    #: A sentence to show with the answer when it is ``keyword_only``; else ``None``.
+    retrieval_notice: str | None = None
 
 
 def citations_of(answer_citations: tuple[Citation, ...]) -> list[CitationResponse]:

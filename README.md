@@ -94,8 +94,9 @@ Frontend
    - BM25: PostgreSQL `ts_rank_cd` on `documents.search_vector` + `document_chunks.search_vector`
    - Fuse: RRF (k=60), then optional cross-encoder rerank
    - Authorize: filter chunks by `document.allowed_roles` vs user role
+   - Embedding down: keyword (BM25) search alone, with the same tenant and role checks; the answer carries `retrieval_mode: "keyword_only"` and a notice saying so
 7. **Context** — pack chunks until 12000 char budget, cite by `[chunk_index]`
-8. **Generate** — `gemini-3.5-flash` via REST, prompt enforces "answer from evidence, refuse if missing"
+8. **Generate** — `gemini-3.5-flash` via REST, prompt enforces "answer from evidence, refuse if missing". If it fails: one retry, then `gemini-3.5-flash-lite`, then Groq (`openai/gpt-oss-120b`) when `GROQ_API_KEY` is set
 9. **Cite** — replace `[n]` markers with structured citations `{doc_id, filename, chunk_index, page}`
 
 ## Multi-Tenancy & Security
@@ -213,6 +214,7 @@ Edit `.env` and set at minimum:
 |----------|----------|-------------|
 | `JWT_SECRET_KEY` | Yes | ≥32 chars, generate: `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
 | `GEMINI_API_KEY` | Yes* | From Google AI Studio (ingestion + generation) |
+| `GROQ_API_KEY` | No | Free key from console.groq.com; Groq then answers when every Gemini model fails |
 | `DATABASE_URL` | No | Dev optional; e.g. `postgresql+psycopg://user:pass@localhost:5432/tenantmind` |
 | `REDIS_URL` | No | Default `redis://localhost:6379/0` |
 | `QDRANT_URL` | No | Default `http://localhost:6333` |
@@ -362,7 +364,7 @@ An evaluation package exists at `backend/evaluation/` with:
 
 - **Reranker optional** — install `backend/requirements-rerank.txt` (CPU-only PyTorch + sentence-transformers); without it reranking is skipped with one log line. The model downloads from Hugging Face on first use
 - **PostgreSQL-specific BM25** — relies on `tsvector`/`GIN`, not portable to other SQL databases
-- **Gemini API dependency** — generation requires external API key, subject to Google rate limits/quota
+- **Gemini API dependency** — uploads need Gemini embeddings. Questions degrade instead of failing: keyword-only search when embedding fails, and Groq answers when Gemini generation fails (if `GROQ_API_KEY` is set). Groq has no embeddings model that matches the stored vectors, so it cannot stand in for embedding
 - **Rate limiting is fail-open** — if Redis is down, question and sign-in limits are not applied (Argon2 still makes each password guess slow)
 - **No SSO/SAML** — local auth only
 - **Single-region** — no multi-region replication for Qdrant/Redis/PostgreSQL

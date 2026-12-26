@@ -74,6 +74,7 @@ from app.schemas.query import QueryRequest, QueryResponse, citations_of
 from app.services.audit import record_audit
 from app.services.history import record_query
 from app.services.query import (
+    RETRIEVAL_STANDARD,
     GenerationFailedError,
     QueryAnswer,
     QueryError,
@@ -350,14 +351,19 @@ def ask_question(
         grounded=answer.grounded,
         context_truncated=answer.context_truncated,
         verification=answer.verification,
+        retrieval_mode=answer.retrieval_mode,
+        retrieval_notice=answer.retrieval_notice,
     )
 
-    cache.set(
-        tenant_id=str(identity.tenant_id),
-        role=identity.role.value,
-        question=request.question,
-        response=response,
-    )
+    # A keyword-only answer is a stopgap for an embedding outage: caching it would
+    # keep serving the weaker answer after the embedding service recovers.
+    if answer.retrieval_mode == RETRIEVAL_STANDARD:
+        cache.set(
+            tenant_id=str(identity.tenant_id),
+            role=identity.role.value,
+            question=request.question,
+            response=response,
+        )
 
     record_audit(
         session=session,
@@ -365,7 +371,7 @@ def ask_question(
         action="query.requested",
         resource_type="query",
         outcome="success",
-        details={"cache_hit": False},
+        details={"cache_hit": False, "retrieval_mode": answer.retrieval_mode},
     )
 
     return response
@@ -403,4 +409,5 @@ def _cached_to_answer(cached: QueryResponse) -> QueryAnswer:
         citations=citations,
         grounded=cached.grounded,
         context_truncated=cached.context_truncated,
+        retrieval_mode=cached.retrieval_mode,
     )
