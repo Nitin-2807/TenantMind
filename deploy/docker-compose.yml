@@ -26,6 +26,16 @@
 
 name: tenantmind-prod
 
+# Docker keeps every container's output in a file on the server's disk and,
+# by default, never trims it. These limits keep at most 5 files of 10 MB per
+# container (about 50 MB each), so a noisy log can never fill the disk.
+# `docker compose logs` still shows what is kept.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 # One backend image serves the API, the worker, the reconciler and the
 # migration job. Only `api` builds it, so the build runs once; the others use
 # the image it produced and never try to pull it from a registry.
@@ -33,6 +43,7 @@ x-backend-image: &backend-image
   image: tenantmind-backend:latest
   pull_policy: never
   env_file: .env
+  logging: *default-logging
 
 # Settings for every container that runs backend code. Each backend container
 # also reads deploy/.env (env_file), so any setting from the repository's
@@ -60,6 +71,7 @@ x-backend-env: &backend-env
 
 services:
   caddy:
+    logging: *default-logging
     image: caddy:2.10-alpine
     restart: unless-stopped
     depends_on:
@@ -81,6 +93,7 @@ services:
       - tenantmind
 
   web:
+    logging: *default-logging
     image: tenantmind-web:latest
     build:
       context: ../frontend
@@ -105,6 +118,7 @@ services:
         ipv4_address: 172.30.0.10
 
   api:
+    logging: *default-logging
     image: tenantmind-backend:latest
     env_file: .env
     build:
@@ -195,6 +209,7 @@ services:
       - tenantmind
 
   postgres:
+    logging: *default-logging
     image: postgres:16.15-bookworm
     restart: unless-stopped
     environment:
@@ -213,6 +228,7 @@ services:
       - tenantmind
 
   redis:
+    logging: *default-logging
     image: redis:7.4.11-bookworm
     restart: unless-stopped
     command:
@@ -236,6 +252,7 @@ services:
       - tenantmind
 
   qdrant:
+    logging: *default-logging
     image: qdrant/qdrant:v1.19.1
     restart: unless-stopped
     environment:
